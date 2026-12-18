@@ -9,6 +9,15 @@
 # The record layout of the .itz store is not documented here: the hex is the evidence; "guess" = first ASCII 0/1
 # found after the key name (treat it as a hint). md5/mtime changing between stages = the store was written.
 STAGE=${1:-unnamed}; OUTF=/tmp/.ndg_aa_notice.log; KEY=APP_PROJECTION_AA_INITPOPUP_SHOW
+# Only omit redundant diagnostic dumps in automatic fast mode. Retain the
+# original plug and post-connection evidence, factory notices and controls.
+if [ "${NDG_AA_LIGHT_LOGS:-0}" = 1 ]; then
+  case "$STAGE" in
+    76-after-native-helper|85-before-ev-inject|85-after-ev-inject)
+      echo "NOTICE_PROBE $STAGE duplicate diagnostic skipped during automatic startup"
+      exit 0;;
+  esac
+fi
 LST=/tmp/.ndg_aa_notice.files
 up(){ cut -d' ' -f1 /proc/uptime 2>/dev/null; }
 {

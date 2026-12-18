@@ -28,7 +28,10 @@
 . "$(dirname "$0")/../_common.sh"
 . "$(dirname "$0")/projection-config.sh"
 . "$(dirname "$0")/_aa_state.sh"
-sv(){ sed -n "s/^$1=\([0-9]*\).*/\1/p" /tmp/.ndg_settings.conf 2>/dev/null | head -n 1; }
+# The settings file is already numeric. Use the first match as payload.sh does.
+sv(){ while IFS='=' read -r _key _value; do
+  [ "$_key" = "$1" ] && { echo "${_value%%[!0-9]*}"; return 0; }
+done 2>/dev/null < /tmp/.ndg_settings.conf; }
 # AA_FAST_START (MODULES.conf android-auto, default 1; env overrides): the faster bring-up. 0 = the previous flow step for
 # step (every fast-only part below sits behind "$FAST" = 1). What it changes:
 #   S0  the 4 firmware fingerprints run in parallel in the background, joined (fail-closed: missing/late = mismatch)
@@ -391,7 +394,6 @@ grep -q "DeviceManager=0x" "$NLOG" && mark "S3 AA native ready (DeviceManager pr
 _dpi=$(tr -cd '0-9' < /tmp/.ndg_aa_dpi 2>/dev/null); [ -n "$_dpi" ] && { _s3=$(nlc); send "$CMD" "density $_dpi"; settle "$_s3" "density:"; grep "density:" "$NLOG" 2>/dev/null | tail -n 1 >>"$L"; }
 # AA start-up behaviour (first-use notice + bring AA to the front). aastate logs the STORED notice flag before any phone
 # session (evidence: "1" = the car's own store says show it) and starts a 2 Hz state watch (aawatch lines in native.log).
-sv(){ sed -n "s/^$1=\([0-9]*\).*/\1/p" /tmp/.ndg_settings.conf 2>/dev/null | head -n 1; }
 AAO=$(sv AA_AUTO_OPEN); AAO=${AA_AUTO_OPEN:-${AAO:-0}}; ANS=$(sv AA_NOTICE_SKIP); ANS=${AA_NOTICE_SKIP:-${ANS:-0}}
 _s3=$(nlc); send "$CMD" aastate; settle "$_s3" "aastate: stored"; probe_bg "76-after-native-helper"
 if [ "$MODE" != selftest ] && [ "$ANS" = 1 ]; then send "$CMD" "notice skip"; else send "$CMD" "notice factory"; fi

@@ -7,6 +7,8 @@
 # Order = deadline first: startup notice -> hub bind -> car identity -> CAN decoder -> Android Auto arming -> runner.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 set +e
+# First userspace timestamp available to NDG, before USB path and session setup.
+read -r _ndg_entry _idle 2>/dev/null < /proc/uptime || _ndg_entry=
 HERE=$(pwd); CODE=$HERE
 # RAM RUNTIME (the maintainer: "stop treating USB removal as kill switch"): after the start-up notice bind, this build
 # (scripts, binaries, pages) is copied to RAM (/tmp/.ndg_rt) and payload.sh re-executes itself from there (NDG_RT=1).
@@ -119,9 +121,13 @@ fi
 echo "$OUT" > /tmp/.ndg_session_dir
 echo "$TS" > /tmp/.ndg_session_ts
 # TIMELINE: "@ <uptime s> <label>" lines (tooling/analysis/payload_timeline.py turns them into a table)
-stamp(){ echo "@ $(cut -d' ' -f1 /proc/uptime 2>/dev/null) $*" >>"$L"; }
-if [ "${NDG_RT:-0}" = 1 ]; then stamp "payload continues from RAM ($CODE)"
+stamp(){ read -r _ndg_up _idle 2>/dev/null < /proc/uptime || _ndg_up=?
+  echo "@ $_ndg_up $*" >>"$L"; }
+if [ "${NDG_RT:-0}" = 1 ]; then
+  [ -n "$_ndg_entry" ] && echo "@ $_ndg_entry RAM entry" >>"$L"
+  stamp "payload continues from RAM ($CODE)"
 else
+[ -n "$_ndg_entry" ] && echo "@ $_ndg_entry NDG entry (before session setup)" >>"$L"
 stamp "payload start (launcher: ${NDG_LAUNCHER:-sinon?})"   # SCOURGE/usb2root set NDG_LAUNCHER; SINON does not (full detection later, line ~332)
 ( while :; do sleep 5; sync 2>/dev/null; done ) & SYNCPID=$!   # flush USB every 5s so a pulled stick loses <=5s of output
 # a new plug: the stick is back (logging on again); where modules find the stick and how to tell it is still there
@@ -140,18 +146,41 @@ run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo 
 # NDG_FEATURES = the MODULES.conf modules in this build. A stick without the file (older deploy) = everything.
 NDG_BUILD_DEFAULT=ndg
 BCF="$CODE/ndg-build.conf"
-NDG_BUILD=$(sed -n 's/^NDG_BUILD=\([a-z0-9]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1); NDG_BUILD=${NDG_BUILD:-$NDG_BUILD_DEFAULT}
-NDG_NAME=$(sed -n 's/^NDG_NAME=\([A-Za-z0-9 ._-]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1)
-NDG_VER=$(sed -n 's/^NDG_VER=\([0-9A-Za-z.:_-]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1)
-NDG_BUILT=$(sed -n 's/^NDG_BUILT=\([0-9-]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1)   # assembly time (NDG_VER = git release string)
-NDG_DEBUG=$(sed -n 's/^NDG_DEBUG=\([01]\)$/\1/p' "$BCF" 2>/dev/null | head -n 1); NDG_DEBUG=${NDG_DEBUG:-1}
-NDG_FEATURES=$(sed -n 's/^NDG_FEATURES=\([a-z0-9 -]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1); [ -n "$NDG_FEATURES" ] || NDG_FEATURES=all
+# Parse the generated build file once. Keep the original allowlists and first
+# accepted value for each field. No shell evaluation of the stick's contents.
+unset NDG_BUILD NDG_NAME NDG_VER NDG_BUILT NDG_DEBUG NDG_FEATURES NDG_DEBUG_MODULES NDG_UNTESTED_MODULES
+while IFS= read -r _line || [ -n "$_line" ]; do
+  _v=${_line#*=}
+  case "$_line" in
+    NDG_BUILD=*) case "$_v" in *[!a-z0-9]*) continue;; esac; NDG_BUILD=${NDG_BUILD-$_v};;
+    NDG_NAME=*) case "$_v" in *[!A-Za-z0-9\ ._-]*) continue;; esac; NDG_NAME=${NDG_NAME-$_v};;
+    NDG_VER=*) case "$_v" in *[!0-9A-Za-z.:_-]*) continue;; esac; NDG_VER=${NDG_VER-$_v};;
+    NDG_BUILT=*) case "$_v" in *[!0-9-]*) continue;; esac; NDG_BUILT=${NDG_BUILT-$_v};;
+    NDG_DEBUG=[01]) NDG_DEBUG=${NDG_DEBUG-$_v};;
+    NDG_FEATURES=*|NDG_DEBUG_MODULES=*|NDG_UNTESTED_MODULES=*)
+      case "$_v" in *[!a-z0-9\ -]*) continue;; esac
+      case "$_line" in
+        NDG_FEATURES=*) NDG_FEATURES=${NDG_FEATURES-$_v};;
+        NDG_DEBUG_MODULES=*) NDG_DEBUG_MODULES=${NDG_DEBUG_MODULES-$_v};;
+        NDG_UNTESTED_MODULES=*) NDG_UNTESTED_MODULES=${NDG_UNTESTED_MODULES-$_v};;
+      esac;;
+  esac
+done 2>/dev/null < "$BCF"
+NDG_BUILD=${NDG_BUILD:-$NDG_BUILD_DEFAULT}; NDG_FEATURES=${NDG_FEATURES:-all}; NDG_DEBUG=${NDG_DEBUG:-1}
+NDG_NAME=${NDG_NAME:-}; NDG_VER=${NDG_VER:-}; NDG_BUILT=${NDG_BUILT:-}
+NDG_DEBUG_MODULES=${NDG_DEBUG_MODULES:-}; NDG_UNTESTED_MODULES=${NDG_UNTESTED_MODULES:-}
 feat(){ case " $NDG_FEATURES " in *" $1 "*|*" all "*) return 0;; esac; return 1; }
 echo "build: ${NDG_NAME:-?} ($NDG_BUILD) ver=${NDG_VER:-?} built=${NDG_BUILT:-?} debug_labels=$NDG_DEBUG modules: $NDG_FEATURES" >>"$L"
 
 # USER SETTINGS: <stick>/ndg-settings.conf, edited from the hub. Created from ndg-settings.default.conf (generated per
 # build) on first plug. KEY=digits only (never sourced). Copy in /tmp/.ndg_settings.conf.
-SETC="$HERE/ndg-settings.conf"; [ -f "$SETC" ] || cp "$CODE/ndg-settings.default.conf" "$SETC" 2>/dev/null
+SETC="$HERE/ndg-settings.conf"
+# The RAM handoff execs this script in the same process. Reuse the sanitized
+# settings from this plug only. A new invocation or missing file must reload.
+if [ "${NDG_RT:-0}" = 1 ] && [ "${NDG_SETTINGS_PID:-}" = "$$" ] && [ -s /tmp/.ndg_settings.conf ]; then
+  stamp "reused settings from this plug"
+else
+[ -f "$SETC" ] || cp "$CODE/ndg-settings.default.conf" "$SETC" 2>/dev/null
 grep -E '^[A-Z][A-Z0-9_]{1,40}=[0-9]+' "$SETC" 2>/dev/null | sed 's/[^A-Z_0-9=].*//' > /tmp/.ndg_settings.conf
 # keys the stick's file does not have yet (a newer NDG) take this build's default, so a later save from the hub never
 # picks an arbitrary value for them.
@@ -163,6 +192,8 @@ grep -E '^[A-Z][A-Z0-9_]{1,40}=[0-9]+' "$CODE/ndg-settings.default.conf" 2>/dev/
 # Maps preconditioning stopped for this route before a re-plug (aa-cluster-tbt/_pcstop.sh): keep its RAM-only override
 [ -f /tmp/.ndg_pc_maps_stop ] && sed 's/^AA_PRECOND=[0-9]*/AA_PRECOND=0/' /tmp/.ndg_settings.conf > /tmp/.ndg_settings.pcs 2>/dev/null && mv -f /tmp/.ndg_settings.pcs /tmp/.ndg_settings.conf
 # <<< mod:aa-cluster-tbt
+fi
+unset NDG_SETTINGS_PID
 # the first KEY= line's leading digits; the shell's own read (setv runs ~40x at plug: was sed + head each time)
 setv(){ while IFS='=' read -r _sk _sv; do [ "$_sk" = "$1" ] && { echo "${_sv%%[!0-9]*}"; return 0; }; done 2>/dev/null < /tmp/.ndg_settings.conf; }
 # Start the read-only stability observation while the rest of plug setup runs.
@@ -180,9 +211,6 @@ fi
 echo "privacy: $(ndg_raw && echo "LOG_RAW=1 - identifiers kept RAW in this plug's logs (do not share them)" || echo "identifiers scrubbed while logging (LOG_RAW=0)")" >>"$L"
 # DEVELOPER TOOLS (one build): modules marked `debug = 1` in MODULES.conf ship in the build but stay hidden in the
 # hub and skip their plug-time actions unless DEBUG_TOOLS=1 (NDG Settings › Developer tools).
-NDG_DEBUG_MODULES=$(sed -n 's/^NDG_DEBUG_MODULES=\([a-z0-9 -]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1)
-# MODULES.conf `untested = 1`: hidden in the hub unless TRY_UNTESTED=1 (NDG Settings › Untested features)
-NDG_UNTESTED_MODULES=$(sed -n 's/^NDG_UNTESTED_MODULES=\([a-z0-9 -]*\)$/\1/p' "$BCF" 2>/dev/null | head -n 1)
 DBG=$(setv DEBUG_TOOLS); DBG=${DBG:-0}; dbg(){ [ "$DBG" = 1 ]; }
 echo "developer tools: $(dbg && echo ON || echo off) (${NDG_DEBUG_MODULES:-none})" >>"$L"
 # the hub's choices ("KEY=v  # [0,1] ..." / "[120-320/10]" in the defaults file) -> "KEY spec" lines, for the tap channel
@@ -291,7 +319,7 @@ if [ -n "$RTCP" ]; then
   if [ -f "$RT.new/.complete" ]; then
     rm -rf "$RT.old"; [ -d "$RT" ] && mv "$RT" "$RT.old"; mv "$RT.new" "$RT" && { rm -rf "$RT.old" & }
     stamp "build copied to RAM ($RT): continuing from there"
-    export NDG_RT=1 NDG_STICK="$HERE" NDG_TS="$TS" NDG_SYNCPID="$SYNCPID"
+    export NDG_SETTINGS_PID=$$ NDG_RT=1 NDG_STICK="$HERE" NDG_TS="$TS" NDG_SYNCPID="$SYNCPID"
     cd "$RT" && exec sh "$RT/payload.sh"
     echo "RAM runtime: exec FAILED - continuing from the stick" >>"$L"
   else echo "RAM runtime: copy incomplete - continuing from the stick" >>"$L"; rm -rf "$RT.new"; fi
@@ -301,6 +329,15 @@ fi
 # the vendor apps' process timeline every 2 s for 5 min + snapshots of dmesg, DLT, crash files, ps at plug / +60 s / +180 s
 # into logs/<ts>/system/. Detached, lowest CPU + I/O priority, never waited for (one fork here). modules/syslog/README.md.
 if [ "$SUBRUN" != 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ] && [ -f "$CODE/modules/syslog/_capture.sh" ]; then
+  # No raw kernel text, device names, serial numbers or media labels. A marker
+  # may refer to another disk. Missing events are unknown, never time zero.
+  ( dmesg 2>/dev/null | awk '
+    /^\[[ ]*[0-9]+[.][0-9]+\]/ {
+      t=$0; sub(/^\[[ ]*/, "", t); sub(/\].*/, "", t)
+      if ($0 ~ /usb-storage .*USB Mass Storage device detected/) print t, "usb-storage"
+      else if ($0 ~ /Attached SCSI removable disk/) print t, "removable-disk"
+      else if ($0 ~ /FAT-fs \(sd[a-z][0-9]*\):/) print t, "fat-message"
+    }' > "$OUT/usb-boot.log" ) </dev/null >/dev/null 2>&1 &
   ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
   stamp "system log capture started (background, 5 min) -> system/"
 fi
@@ -311,6 +348,7 @@ if [ "$_d" -ge 100 ] && [ "$_d" -le 400 ] && [ "$_d" != 240 ]; then echo "$_d" >
 # Its module has its own AppProjection wait and firmware guards. Later AA feature injectors run
 # after this launch, giving the native receiver a head start.
 AAEARLY=0
+_AA_LIGHT=0
 CP_EARLY=0
 if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WIRELESS_AUTO)" = 1 ]; }; then
   _pcb0=$(tr -cd '0-9' < /sys/module/micom/parameters/pcb_version 2>/dev/null | head -c 4)
@@ -320,7 +358,11 @@ if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WI
       _pf="$HERE/.ndg_aa_psk"; _psk=$(tr -cd 'A-Za-z0-9' 2>/dev/null < "$_pf" | head -c 32)
       if [ ${#_psk} -lt 12 ]; then _psk=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16); [ ${#_psk} -ge 12 ] && printf '%s\n' "$_psk" >"$_pf"; fi
       if [ ${#_psk} -ge 12 ] && [ "$(setv AA_WIRELESS_AUTO)" = 1 ]; then
-        ( AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+        # The plug probe and native session already record notice state. Avoid
+        # several simultaneous full store dumps before the phone connects.
+        _fast=${AA_FAST_START:-$(setv AA_FAST_START)}
+        [ "${_fast:-1}" = 1 ] && [ "${NDG_REVERT:-0}" != 1 ] && _AA_LIGHT=1
+        ( NDG_AA_LIGHT_LOGS="$_AA_LIGHT" AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi
       ;;
@@ -429,7 +471,11 @@ case "$_ct" in AX) INSTER=1;; '') INSTER=-1; _ctsrc="not found";; *) INSTER=0;; 
 # none (what the firmware itself goes by); a wlan0 = Wi-Fi; the vbtd-63 daemon / a BCM2070x BT patchram = none. WIFI_HW 1 / 0 / -1 unknown.
 _pcb=$(tr -cd '0-9' < /sys/module/micom/parameters/pcb_version 2>/dev/null | head -c 4)
 _vbtd=$(basename "$(readlink -f /tmp/vbtd 2>/dev/null)" 2>/dev/null); _hcd=$(basename "$(readlink -f /tmp/bt_patchram.hcd 2>/dev/null)" 2>/dev/null)
-_wpci=0; for _d in /sys/bus/pci/devices/*; do [ "$(cat "$_d/vendor" 2>/dev/null)" = 0x14e4 ] && [ "$(cat "$_d/device" 2>/dev/null)" = 0x43ef ] && _wpci=1; done
+_wpci=0
+for _d in /sys/bus/pci/devices/*; do
+  read -r _vendor 2>/dev/null < "$_d/vendor" && [ "$_vendor" = 0x14e4 ] || continue
+  read -r _device 2>/dev/null < "$_d/device" && [ "$_device" = 0x43ef ] && { _wpci=1; break; }
+done
 WIFI_HW=-1; _wsrc="no signal"
 if [ "$_wpci" = 1 ]; then WIFI_HW=1; _wsrc="PCI 14e4:43ef"
 else case "$_pcb" in 11|12) WIFI_HW=0; _wsrc="pcb_version $_pcb";; esac
@@ -488,7 +534,7 @@ rm -f /tmp/.ndg_cantx.logpath   # every plug: a new CAN TX log in this plug's fo
 # The phone reads services / density once per connection, so the AppProjection patches go in as early as possible.
 if [ "$(setv AA_EV_MODEL)" = 1 ]; then
   if [ "$EVOK" = 1 ]; then
-    ( EV_AA_WAIT=240 EV_AA_WATCH=900 sh "$CODE/modules/ev-model/arm.sh" ) >/dev/null 2>&1 </dev/null &
+    ( NDG_AA_LIGHT_LOGS="$_AA_LIGHT" EV_AA_WAIT=240 EV_AA_WATCH=900 sh "$CODE/modules/ev-model/arm.sh" ) >/dev/null 2>&1 </dev/null &
     echo "EV model: launched in background (waits <=240 s for AppProjection)" >>"$L"; stamp "EV model launched (background)"
   else echo "EV model: REFUSED - car is $([ "$INSTER" = 0 ] && echo "not an Inster (type $_ct)" || echo "of unknown type (start the car with the stick in)"); its range model is the Inster's" >>"$L"; fi
 fi

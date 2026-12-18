@@ -40,23 +40,32 @@ run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo 
 # NDG_NO_SBUS=1: modules that never touch the session bus skip its discovery (each probe can wait 4 s; tap 62 took 6-18 s)
 if [ -z "${NDG_NO_SBUS:-}" ]; then
 _sbus_ok(){ T 4 dbus-send --session --print-reply --reply-timeout=2000 --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1; }
-_scf=/tmp/.ndg_sbus_cands.$$; : > "$_scf" 2>/dev/null
-[ -n "$DBUS_SESSION_BUS_ADDRESS" ] && echo "preset|$DBUS_SESSION_BUS_ADDRESS" >>"$_scf"
-[ -f /tmp/session_appmgr.env ] && { _a=$(. /tmp/session_appmgr.env 2>/dev/null; printf '%s' "$DBUS_SESSION_BUS_ADDRESS"); [ -n "$_a" ] && echo "env|$_a" >>"$_scf"; }
-[ -f /tmp/session_appmgr ] && { _a=$(cat /tmp/session_appmgr 2>/dev/null); [ -n "$_a" ] && echo "file|$_a" >>"$_scf"; }
-for _pn in AppHomeScreen AppSetup ApplicationManager AppLauncher mediamanager AppProjection appphev; do
-  for _pid in $(pidof "$_pn" 2>/dev/null); do
-    _a=$(tr '\0' '\n' < "/proc/$_pid/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -1)
-    [ -n "$_a" ] && echo "$_pn|$_a" >>"$_scf"
+# Try candidates in order and stop as soon as one answers. In particular,
+# a working preset needs no per-application discovery or scratch file.
+_ndg_try_bus(){
+  [ -n "$1" ] || return 1
+  export DBUS_SESSION_BUS_ADDRESS="$1"
+  _sbus_ok
+}
+_ndg_find_bus(){
+  _ndg_try_bus "${DBUS_SESSION_BUS_ADDRESS:-}" && return 0
+  if [ -f /tmp/session_appmgr.env ]; then
+    _a=$(. /tmp/session_appmgr.env 2>/dev/null; printf '%s' "$DBUS_SESSION_BUS_ADDRESS")
+    _ndg_try_bus "$_a" && return 0
+  fi
+  if [ -f /tmp/session_appmgr ]; then
+    _a=$(cat /tmp/session_appmgr 2>/dev/null)
+    _ndg_try_bus "$_a" && return 0
+  fi
+  for _pn in AppHomeScreen AppSetup ApplicationManager AppLauncher mediamanager AppProjection appphev; do
+    for _pid in $(pidof "$_pn" 2>/dev/null); do
+      _a=$(tr '\0' '\n' < "/proc/$_pid/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -1)
+      _ndg_try_bus "$_a" && return 0
+    done
   done
-done
-DBUS_SESSION_BUS_ADDRESS=""
-while IFS='|' read -r _src _addr; do
-  [ -z "$_addr" ] && continue
-  export DBUS_SESSION_BUS_ADDRESS="$_addr"
-  _sbus_ok && break
-done < "$_scf"
-rm -f "$_scf" 2>/dev/null
+  return 1
+}
+_ndg_find_bus || :
 fi
 echo "== module $MOD  start=$(ts)  uid=$(id -u) ==" > "$L"
 # connman persists to /var/lib/connman == /rw_data/var/lib/connman (PERSISTENT p11). A `connmanctl

@@ -41,3 +41,28 @@ A missing FIFO reader deliberately times out and may print a shell job exit.
 The timing report reads logs only. It shows approximate foreground time from
 NDG session start in seconds. Use a stopwatch while parked for hub insertion
 to a responsive map. A cold boot can still encounter the restart guard.
+
+## USB launch timing and second optimization pass
+
+Apply `usb-startup.patch` once **after** `auto-start.patch` on an EV6 release
+copy. The SD deployment already contains both. The second patch also updates
+the notice diagnostics helper. Its common changes are in `a5e09eb`.
+Run `sh tooling/tests/usb_startup.sh "$EV6"` to check the release copy.
+
+With system capture enabled, `usb-boot.log` records only kernel timestamps
+and event types. Storage detection, disk attachment and FAT messages are
+separate. A FAT message is not proof of mount completion. Multiple disks
+or truncated history can make the USB time ambiguous. The report omits
+it when there is no unique detection in the trace before entry.
+
+`Entry` is the first line timed inside NDG. `NDG` is creation of the normal
+session log. `BootFG~` estimates foreground time from Linux boot by combining
+NDG uptime with the native log clock. Allow about one second of uncertainty
+and check for clock corrections. The physical ignition and interactive map
+events are not visible in these logs.
+
+The initial kernel and OEM startup happen before the NDG entry point. The
+existing boot guard remains in effect. This package makes no change to the
+vehicle's boot files or USB bootstrap. The [SBRIGATI project](https://github.com/LocalPaperAI/SBRIGATI)
+describes VM experiments that change installed head-unit files. Those
+changes are outside this RAM-only deployment.

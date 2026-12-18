@@ -1,4 +1,7 @@
-"""Read SD launch timings on a Mac. One row per full run, in seconds since NDG start.
+"""Read SD launch timings on a Mac. One row per full run, in seconds.
+USB, Entry, NDG and BootFG are relative to head-unit boot. Start through FG
+are relative to NDG session creation. USB is reported only for one unambiguous
+storage detection in the available trace before NDG entered. A dash means unknown.
 
 The auto column describes the plug session. A later manual retry in that session
 is a separate row. Stage timings use uptime. FG estimates the time to the first
@@ -53,6 +56,19 @@ def foreground(log, markers, native):
     return "-"
 
 
+def boot_times(log, trace, start):
+    """Report only observations. The USB event is not a mount or an ignition time."""
+    if start is None:
+        return "-", "-", "-"
+    session = float(start[1])
+    entry = re.search(r"^@ (\d+(?:\.\d+)?) NDG entry ", log, re.M)
+    entered = float(entry[1]) if entry and float(entry[1]) <= session else None
+    disks = [float(t) for t in re.findall(r"^(\d+(?:\.\d+)?) usb-storage$", trace, re.M)
+             if entered is not None and float(t) <= entered]
+    return (f"{disks[0]:.1f}" if len(disks) == 1 else "-",
+            f"{entered:.1f}" if entered is not None else "-", f"{session:.1f}")
+
+
 def rows(session):
     log = read(session / "session.log")
     start = re.search(r"^NDG SESSION .*?uptime=([0-9.]+)s", log, re.M)
@@ -60,6 +76,7 @@ def rows(session):
     mode = auto[1] if auto else "requested" if "AA_WIRELESS_AUTO=1" in log else "unknown"
     taps = bool(re.search(r"tap: android-auto\.(wireless-(start|restart)|restart-projection)",
                           read(session / "runner.log")))
+    boot = boot_times(log, read(session / "usb-boot.log"), start)
     found = False
     for path in sorted(session.glob("android-auto.wireless-*/log.txt")):
         run = read(path)
@@ -87,9 +104,11 @@ def rows(session):
             elif "VERDICT: not connected" in run:
                 result = "timeout"
         fg = foreground(log, markers, read(path.parent / "native.log")) if result in ("TCP", "wireless") else "-"
-        yield (session.name, mode, "yes" if taps else "-", path.parent.name.split("-")[-1], *times, fg, result)
+        boot_fg = f"{float(start[1]) + float(fg):.1f}" if start and fg != "-" else "-"
+        yield (session.name, mode, "yes" if taps else "-", path.parent.name.split("-")[-1],
+               *boot, *times, fg, boot_fg, result)
     if not found and mode not in ("unknown", "disabled"):
-        yield (session.name, mode, "yes" if taps else "-", *["-"] * 7, "no full run")
+        yield (session.name, mode, "yes" if taps else "-", "-", *boot, *["-"] * 7, "no full run")
 
 
 if __name__ == "__main__":
@@ -98,8 +117,10 @@ if __name__ == "__main__":
     root = parser.parse_args().logs
     if not root.is_dir():
         parser.error(f"Cannot read {root}")
-    fmt = "{:16} {:16} {:5} {:6}" + " {:>7}" * 6 + "  {}"
-    print(fmt.format("Session", "Plug auto", "Tap", "Run", "Start", "AP", "Listen", "SPP", "TCP", "FG~", "Result"))
+    fmt = "{:16} {:16} {:5} {:6}" + " {:>7}" * 10 + "  {}"
+    print("Seconds from head-unit boot for USB, Entry, NDG and BootFG. Start through FG are seconds from NDG.")
+    print(fmt.format("Session", "Plug auto", "Tap", "Run", "USB", "Entry", "NDG",
+                     "Start", "AP", "Listen", "SPP", "TCP", "FG~", "BootFG~", "Result"))
     for folder in sorted(root.iterdir()):
         if not (folder / "session.log").is_file():
             continue

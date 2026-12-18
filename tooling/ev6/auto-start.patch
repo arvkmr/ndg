@@ -1,0 +1,256 @@
+--- a/modules/_common.sh
++++ b/modules/_common.sh
+@@ -28,7 +28,9 @@
+ # blocking call hang the whole module/payload). See payload.sh for the rationale.
+ if command -v timeout >/dev/null 2>&1; then T(){ _t=$1; shift; timeout "$_t" "$@"; }
+ else T(){ _t=$1; shift; "$@" & _tp=$!; ( sleep "$_t"; kill -9 "$_tp" 2>/dev/null ) >/dev/null 2>&1 & _tw=$!; wait "$_tp" 2>/dev/null; _tr=$?; { kill "$_tw"; wait "$_tw"; } >/dev/null 2>&1; return "$_tr"; }; fi   # reap the killed watchdog under a redirect: no "Terminated (sleep ...; kill -9 ...)" job notice in the logs
+-sec(){ echo "===== $* [$(ts)] =====" >>"$L"; sync 2>/dev/null; }
++sec(){ echo "===== $* [$(ts)] =====" >>"$L"
++  # During automatic AA bring-up the payload already flushes the stick every 5 s.
++  [ -n "${NDG_SECTION_SYNC_PID:-}" ] && kill -0 "$NDG_SECTION_SYNC_PID" 2>/dev/null || sync 2>/dev/null; }
+ run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo "  rc=$_rr [$(ts)]" >>"$L"; return "$_rr"; }   # returns the command's rc (was always 0: `run ... || STOP` never fired)
+ # app/session bus (appphev, vbtd and other vendor services live here, NOT --system). /tmp/session_appmgr* is
+ # often absent in our context -> fall back to a running session-bus app's /proc environ.
+--- a/modules/android-auto/_aa_pid.sh
++++ b/modules/android-auto/_aa_pid.sh
+@@ -5,12 +5,12 @@
+ # the first pid found it gone ("ndg_inject: refuse: pid N TracerPid=-1 (missing or already traced)") and the whole
+ # start stopped. A slow read-only /Data search used to hide that window; with it gone the race showed.
+ AA_PROC=${AA_PROC:-/proc}        # (overridable for the host test only)
+-aa_uptime(){ cut -d. -f1 "$AA_PROC/uptime" 2>/dev/null; }
++aa_uptime(){ IFS=. read -r _seconds _rest 2>/dev/null < "$AA_PROC/uptime" && echo "$_seconds"; }
+ aa_pid_of(){ for _q in $(pidof "$1" 2>/dev/null); do echo "$_q"; return 0; done; return 1; }
+ # rc 0 while PID's /proc status is readable (the process exists and is not a zombie being reaped)
+ aa_proc_ok(){ [ -n "$1" ] && grep -q '^TracerPid:' "$AA_PROC/$1/status" 2>/dev/null; }
+ # seconds since PID started (/proc/PID/stat field 22, USER_HZ = 100); nothing if gone
+-aa_proc_age(){ _s=$(cat "$AA_PROC/$1/stat" 2>/dev/null) || return 1; [ -n "$_s" ] || return 1
++aa_proc_age(){ IFS= read -r _s 2>/dev/null < "$AA_PROC/$1/stat" || return 1; [ -n "$_s" ] || return 1
+   _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; _u=$(aa_uptime); echo $(( ${_u:-0} - $1 / 100 )); }
+
+ # aa_stable_pid NAME [STABLE_S=8] [MAX_S=90] [LOG]  -> echoes the pid. rc 0 = stable, 1 = not stable in MAX_S
+@@ -25,11 +25,30 @@
+ # fresh watch is still required. AA_FAST_START=0: nothing read or written here, the old behaviour.
+ AA_STABLE_CACHE=${AA_STABLE_CACHE:-/tmp/.ndg_aa_stable}
+ aa_fast_on(){ _af=${AA_FAST_START:-$(sed -n 's/^AA_FAST_START=\([01]\).*/\1/p' /tmp/.ndg_settings.conf 2>/dev/null | head -n 1)}; [ "${_af:-1}" = 1 ]; }
+-aa_proc_start(){ _s=$(cat "$AA_PROC/$1/stat" 2>/dev/null) || return 1; _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; echo "$1"; }
++aa_proc_start(){ IFS= read -r _s 2>/dev/null < "$AA_PROC/$1/stat" || return 1; _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; echo "$1"; }
++# On a fast automatic start, observe AppProjection before the RAM copy. Carry only
++# a read-only sample across exec. The normal watch is the fallback on any change.
++aa_plug_sample(){
++  _ap=$(aa_pid_of AppProjection) && aa_proc_ok "$_ap" || return 1
++  _at=$(aa_proc_start "$_ap") && _au=$(aa_uptime) || return 1
++  case "$_at" in ''|*[!0-9]*) return 1;; esac
++  [ "${_au:-0}" -ge "${AA_FAST_MIN_UP:-45}" ] || return 1
++  echo "$_ap $_at $_au"
++}
+ aa_stable_pid(){
+   _sn=$1; _ss=${2:-8}; _sm=${3:-90}; _sl=${4:-/dev/null}; _sw=0; _sp=""; _sseen=0
+   if aa_fast_on; then
+     _p=$(aa_pid_of "$_sn"); _su=$(aa_uptime)
++    if [ "$_sn" = AppProjection ] && [ -n "${AA_PLUG_SAMPLE:-}" ] && [ -n "$_p" ]; then
++      _then=${AA_PLUG_SAMPLE##* }
++      # Uptime is truncated. Discount one whole second so we never round the observation up.
++      if [ "$_then" -ge "${AA_FAST_MIN_UP:-45}" ] 2>/dev/null && [ "${_su:-0}" -gt "$_then" ] &&
++         aa_proc_ok "$_p" && _birth=$(aa_proc_start "$_p") && [ -n "$_birth" ] &&
++         [ "$AA_PLUG_SAMPLE" = "$_p $_birth $_then" ]; then
++        _sp=$_p; _sseen=$((_then + 1 - _su))
++        echo "pid-wait: $_sn pid $_p observed for $((-_sseen))s during plug setup" >>"$_sl"
++      fi
++    fi
+     if [ -n "$_p" ] && [ "${_su:-0}" -ge "${AA_FAST_MIN_UP:-45}" ] && aa_proc_ok "$_p" && \
+        [ "$(cat "$AA_STABLE_CACHE.$_sn" 2>/dev/null)" = "$_p $(aa_proc_start "$_p")" ]; then
+       echo "pid-wait: $_sn pid $_p already confirmed stable this boot (AA_FAST_START=1, uptime ${_su}s)" >>"$_sl"; echo "$_p"; return 0; fi
+--- a/modules/android-auto/bridge-ensure.sh
++++ b/modules/android-auto/bridge-ensure.sh
+@@ -11,7 +11,13 @@
+ # a pid that stays (vbtd can be restarted early in boot, like AppProjection): 5 s watched, immediate on a warm head unit
+ . "$(dirname "$0")/_aa_pid.sh"
+ V=""; VBIN=""
+-for _cand in vbtd-51 vbtd-63; do
++# Prefer the running variant. Avoid a full timeout and process scan for
++# the absent model on a USB Wi-Fi head unit. Keep both fallbacks at boot.
++_candidates="vbtd-51 vbtd-63"
++if aa_pid_of vbtd-63 >/dev/null && ! aa_pid_of vbtd-51 >/dev/null; then
++  _candidates="vbtd-63 vbtd-51"
++fi
++for _cand in $_candidates; do
+   V=$(aa_stable_pid "$_cand" 5 12 "$L")
+   [ -n "$V" ] || V=$(for p in /proc/[0-9]*; do [ "$(readlink "$p/exe" 2>/dev/null)" = "/app/bin/$_cand" ] && echo "${p#/proc/}"; done | head -1)
+   if [ -n "$V" ]; then VBIN="/app/bin/$_cand"; break; fi
+--- a/modules/android-auto/projection-ap.sh
++++ b/modules/android-auto/projection-ap.sh
+@@ -13,8 +13,8 @@
+ WLAN=wlan0
+ IP=10.10.0.1
+ usage(){ echo "usage: $0 acquire aa|carplay PID SSID PSK CHANNEL BUSYBOX [HIDDEN] | release aa|carplay | verify aa|carplay [PID] | guard"; exit 2; }
+-T0=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1)
+-el(){ echo "$(( $(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1) - ${T0:-0} ))"; }   # seconds since this call started
++IFS=. read -r T0 _rest 2>/dev/null < /proc/uptime || T0=0
++el(){ IFS=. read -r _now _rest 2>/dev/null < /proc/uptime || _now=$T0; echo "$((_now - T0))"; }   # seconds since this call started
+ # tmo SECS CMD... : run CMD with a silent watchdog (no "Terminated" job notices in the caller's log)
+ tmo(){ _t=$1; shift; "$@" & _p=$!; ( sleep "$_t"; kill -9 "$_p" 2>/dev/null ) >/dev/null 2>&1 & _w=$!
+   wait "$_p" 2>/dev/null; _r=$?; { kill "$_w"; wait "$_w"; } >/dev/null 2>&1; return "$_r"; }
+@@ -39,7 +39,8 @@
+     p=$(cat "$f" 2>/dev/null)
+     [ -n "$p" ] && [ -d "/proc/$p" ] || { rm -f "$f"; continue; }
+   done
+-  ls "$ROOT"/owners/* 2>/dev/null | sed -n '1p'
++  for f in "$ROOT"/owners/*; do [ -f "$f" ] && { echo "$f"; break; }; done
++  return 0
+ }
+ # same SSID/channel/key as the running AP
+ ap_same(){ [ "$(cat "$ROOT/ssid" 2>/dev/null)" = "$1" ] && [ "$(cat "$ROOT/channel" 2>/dev/null)" = "$2" ] && [ "$(cat "$ROOT/psk" 2>/dev/null)" = "$3" ]; }
+@@ -97,6 +98,7 @@
+     tmo 4 wl -i "$WLAN" country "$(ap_country)" >/dev/null 2>&1
+     tmo 4 wl -i "$WLAN" chanspec "$ch/20" >/dev/null 2>&1
+   fi
++  echo "ap: radio available (+$(el)s)"
+   tmo 8 systemctl stop supplicantmanager.path supplicantmanager.service >/dev/null 2>&1
+   client_guard
+   _k=$(pidof wpa_supplicant 2>/dev/null); [ -n "$_k" ] && kill -9 $_k 2>/dev/null
+@@ -156,13 +158,18 @@
+     case "$owner" in aa|carplay) ;; *) usage;; esac
+     case "$ch" in 36|40|44|48|149|153|157|161) ;; *) echo "unsupported shared AP channel: $ch"; exit 2;; esac
+     [ ${#psk} -ge 8 ] || { echo "shared AP PSK is too short"; exit 2; }
+-    lock; mkdir -p "$ROOT/owners"
++    lock
++    # A fresh boot with no interface has no previous AP to take down. Retain
++    # full cleanup for a replug, stale state or an existing client interface.
++    _fresh=0; [ -d "$ROOT" ] || [ -d "/sys/class/net/$WLAN" ] || _fresh=1
++    mkdir -p "$ROOT/owners"
+     if ap_up "$ssid" "$ch" "$psk"; then echo "ap: shared AP already up - adding $owner"
+     else
+-      live_owners >/dev/null
+-      if [ -n "$(live_owners)" ] && ! ap_same "$ssid" "$ch" "$psk"; then echo "AP already owned with different config; refusing to interrupt the other projection"; exit 1; fi
+-      [ -n "$(live_owners)" ] && echo "ap: same-config AP of $(ls "$ROOT"/owners 2>/dev/null | tr '\n' ' ')is not healthy - rebuilding it"
+-      [ -d "$ROOT" ] && ap_down quick >/dev/null 2>&1
++      # The supervisor lock protects this owner snapshot throughout acquire.
++      _owners=$(live_owners)
++      if [ -n "$_owners" ] && ! ap_same "$ssid" "$ch" "$psk"; then echo "AP already owned with different config; refusing to interrupt the other projection"; exit 1; fi
++      [ -n "$_owners" ] && echo "ap: same-config AP of $(ls "$ROOT"/owners 2>/dev/null | tr '\n' ' ')is not healthy - rebuilding it"
++      [ "$_fresh" = 1 ] || ap_down quick >/dev/null 2>&1
+       mkdir -p "$ROOT/owners"
+       start_ap "$ssid" "$psk" "$ch" "$bb" "$hidden" || { echo "ap: start failed after $(el)s"; ap_down >/dev/null 2>&1; exit 1; }
+     fi
+--- a/modules/android-auto/wireless.sh
++++ b/modules/android-auto/wireless.sh
+@@ -75,6 +75,7 @@
+       if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" | tail -n 200
+       else strings "$f" 2>/dev/null | grep -E "$PAT" | tail -n 150; fi; done; } 2>&1 | ndg_scrub >> "$OUT/dlt_aa_notice.txt"; }
+ MODE="${NDG_AA_MODE:-selftest}"
++if [ "$FAST" = 1 ] && [ "$MODE" = full ]; then NDG_SECTION_SYNC_PID=${AA_PLUG_SYNC:-}; fi
+ BIN="$NDG_CODE/bin"
+ EXP_APP=8f0096bcc0734d4c9766c15bac54c42f302ed7057182c2573b5ac543913960e3,726c69ce627e9183771d11bdfac9acf9d92286a9b6c1a0d88bfbd6b5ac5a7d50
+ EXP_LHU=11048155923138422fa3028017172761d6b40810d344d697e87669336ec95267,59c31ae0359a8720e75afc3ee3037c3c18f15ffba71347fb46dd5d9691726865
+@@ -124,7 +125,14 @@
+ # fast mode: a FIFO whose reader died (AppProjection restarted under us) would block `echo >` forever: write it from a
+ # subshell and give up after 3 s (a flag file, not kill -0, tells us it finished)
+ fifo_put(){ _ff=/tmp/.ndg_aa_fput.$$; rm -f "$_ff"; ( echo "$2" > "$1" && : > "$_ff" ) </dev/null >/dev/null 2>&1 & _fq=$!; _fi=0
+-  while [ ! -f "$_ff" ] && [ "$_fi" -lt 12 ]; do sleep 0.25; _fi=$((_fi+1)); done
++  # Most writes complete immediately. Keep the 3 s ceiling for a lost reader.
++  if [ ! -f "$_ff" ] && sleep 0.05 2>/dev/null; then
++    [ -f "$_ff" ] || sleep 0.20; _fi=1
++    while [ ! -f "$_ff" ] && [ "$_fi" -lt 12 ]; do sleep 0.25; _fi=$((_fi+1)); done
++  else
++    # Some BusyBox builds accept only integer sleep arguments.
++    while [ ! -f "$_ff" ] && [ "$_fi" -lt 3 ]; do sleep 1; _fi=$((_fi+1)); done
++  fi
+   [ -f "$_ff" ] && { rm -f "$_ff"; return 0; }; kill -9 "$_fq" 2>/dev/null; echo "  (command FIFO $1: no reader within 3 s - helper gone?)" >>"$L"; return 1; }
+ # fast mode: lines of native.log now / wait (0.25 s steps, max $3 quarter-seconds) for PATTERN in lines after line $1
+ nlc(){ _c=$(wc -l < "$NLOG" 2>/dev/null); echo "${_c:-0}"; }
+@@ -216,7 +224,7 @@
+ # /tmp/.ndg_aa_status = the WIRELESS start's progress line (the AA page + session watcher read it): only full mode
+ # writes it. A wired/selftest run's "receiver libraries ready" / "WIRED helper ready in AppProjection" lines made the page
+ # show "Starting..." for wireless AA that was never started.
+-mark(){ _up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null); echo "### up=${_up:-?} $*" >>"$L"
++mark(){ read -r _up _unused 2>/dev/null < /proc/uptime || _up=""; echo "### up=${_up:-?} $*" >>"$L"
+   [ "$MODE" = full ] && printf '%s %s\n' "$(ts)" "$*" > /tmp/.ndg_aa_status 2>/dev/null; return 0; }
+ # a Stop (81) / restart during bring-up: honoured between stages, not only once S9 is reached
+ chk_stop(){ [ -f "$STOPF" ] || return 0; mark "STOPPED during bring-up ($1) - Stop / restart requested"; teardown "stop at $1"; finish 0; }
+@@ -266,7 +274,8 @@
+ # (a few small reads), in the background when the slow one-off /Data search would still have to run first.
+ if [ "$FAST" = 1 ]; then
+   # the plug-time probe (payload.sh) already logged the stored flag before anything of ours ran: no second read here
+-  if grep -q "NOTICE_PROBE plug " /tmp/.ndg_aa_notice.log 2>/dev/null; then echo "  notice probe: plug-time probe already logged this boot - skipped (AA_FAST_START=1)" >>"$L"
++  if [ -n "${AA_PLUG_SAMPLE:-}" ] && [ -n "${AA_PLUG_SYNC:-}" ]; then echo "  notice probe: using background plug probe" >>"$L"
++  elif grep -q "NOTICE_PROBE plug " /tmp/.ndg_aa_notice.log 2>/dev/null; then echo "  notice probe: plug-time probe already logged this boot - skipped (AA_FAST_START=1)" >>"$L"
+   else probe_bg "76-start(before-native-helper,async)"; fi
+   # fingerprints: 4 sha256 in parallel in the background (serially ~15 s at boot), joined below before S1/S2
+   : > "$T0F"   # S2b: a shim status written after this = this run's
+@@ -512,8 +521,12 @@
+ newlines(){ _nc=$(wc -l < "$NLOG" 2>/dev/null); [ "${_nc:-0}" -lt "$_n0" ] && _n0=0   # file replaced -> from its start
+   _vc=$(wc -l 2>/dev/null < "$VLOG"); [ "${_vc:-0}" -lt "$_v0" ] && _v0=0
+   { tail -n +$((_n0+1)) "$NLOG"; tail -n +$((_v0+1)) "$VLOG"; } 2>/dev/null; }
+-send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"; sleep 1
+-_i6=0; while [ "$_i6" -lt 5 ] && ! newlines | grep -q "bridge: waiting for the SPP bridge"; do sleep 1; _i6=$((_i6+1)); done
++send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"
++_i6=0
++if [ "$FAST" != 1 ]; then sleep 1; _i6=1; fi
++while [ "$_i6" -lt 6 ] && ! newlines | grep -q "bridge: waiting for the SPP bridge"; do
++  sleep 1; _i6=$((_i6+1))
++done
+ newlines | grep -q "bridge: waiting for the SPP bridge" && mark "S6 native listening on $D/spp.sock" || { mark "STOP: native start failed"; teardown native-start; finish 7; }
+
+ chk_stop S7
+@@ -566,6 +579,7 @@
+ rm -f "$_lr"
+ [ "$_listen" = 1 ] && mark "S8 ListenSPP accepted after ${_li} retries" || mark "S8 ListenSPP failed after ${_li} retries (see D-Bus replies)"
+
++unset NDG_SECTION_SYNC_PID   # flush the completed startup log before the long phone wait
+ sec "S9 waiting up to ${PJ_WAIT}s for the phone"
+ _spp_diag=$(sv SYSLOG_CAPTURE)
+ i=0; got=""; SNAP=$D/.s9snap.$$
+--- a/modules/usb-wifi/_car_load.sh
++++ b/modules/usb-wifi/_car_load.sh
+@@ -78,7 +78,8 @@
+     [ -d /sys/class/net/wlan0 ] || { echo "usb-wifi: $_mod loaded for $_id but wlan0 did not appear"; return 1; }
+     if [ -r "$_m/radio.sh" ]; then
+         . "$_m/radio.sh"
+-        identify_radio /sys "$_m/etc/usb-wifi" >/dev/null || { echo "usb-wifi: wlan0 binding check failed for $_id ($_drv)"; return 1; }
++        # Match the exact adapter selected above without rescanning every USB ID.
++        bound_radio /sys "$_id" "$_drv" || { echo "usb-wifi: wlan0 binding check failed for $_id ($_drv)"; return 1; }
+     fi
+     echo "usb-wifi: loaded $_mod for $_id ($_drv, country=$_country)"
+     return 0
+--- a/payload.sh
++++ b/payload.sh
+@@ -163,6 +163,15 @@
+ [ -f /tmp/.ndg_pc_maps_stop ] && sed 's/^AA_PRECOND=[0-9]*/AA_PRECOND=0/' /tmp/.ndg_settings.conf > /tmp/.ndg_settings.pcs 2>/dev/null && mv -f /tmp/.ndg_settings.pcs /tmp/.ndg_settings.conf
+ # the first KEY= line's leading digits; the shell's own read (setv runs ~40x at plug: was sed + head each time)
+ setv(){ while IFS='=' read -r _sk _sv; do [ "$_sk" = "$1" ] && { echo "${_sv%%[!0-9]*}"; return 0; }; done 2>/dev/null < /tmp/.ndg_settings.conf; }
++# Start the read-only stability observation while the rest of plug setup runs.
++# The same shell execs the RAM copy. A missing sample just means a normal wait.
++if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then
++  unset NDG_PLUG_SAMPLE
++  if [ "$(setv AA_WIRELESS_AUTO)" = 1 ] && [ -r "$CODE/modules/android-auto/_aa_pid.sh" ]; then
++    NDG_PLUG_SAMPLE=$( . "$CODE/modules/android-auto/_aa_pid.sh"; aa_fast_on && aa_plug_sample )
++    export NDG_PLUG_SAMPLE
++  fi
++fi
+ # PRIVACY (tooling/docs/PRIVACY.md): identifiers are scrubbed while they are written (ndg_scrub, one awk per stream);
+ # credentials are never copied. LOG_RAW=1 (Developer tools) keeps raw identifiers for the owner's own debugging.
+ . "$CODE/modules/_privacy.sh"; ndg_priv_init "$HERE"
+@@ -266,7 +275,13 @@
+ # reads the Android Auto first-use-notice state as the car left it, before anything of ours runs (capped at 5 s: the
+ # startup notice bind ran just before it; the probe reads AA state only). Log /tmp/.ndg_aa_notice.log, copied into this plug's folder at the end.
+ if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ -f "$CODE/modules/android-auto/_aa_notice_probe.sh" ]; then
+-  T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"
++  if [ -n "${NDG_PLUG_SAMPLE:-}" ]; then
++    # Diagnostic only. Do not hold the RAM handoff for a slow store scan.
++    ( T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug ) </dev/null >/dev/null 2>&1 &
++    stamp "AA notice probe launched (background)"
++  else
++    T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"
++  fi
+ fi
+ if [ -n "$RTCP" ]; then
+   wait "$RTCP" 2>/dev/null
+@@ -307,7 +322,7 @@
+       _pf="$HERE/.ndg_aa_psk"; _psk=$(tr -cd 'A-Za-z0-9' 2>/dev/null < "$_pf" | head -c 32)
+       if [ ${#_psk} -lt 12 ]; then _psk=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16); [ ${#_psk} -ge 12 ] && printf '%s\n' "$_psk" >"$_pf"; fi
+       if [ ${#_psk} -ge 12 ] && [ "$(setv AA_WIRELESS_AUTO)" = 1 ]; then
+-        ( PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
++        ( AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+         EV6_AUTO=launched
+         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
+       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi

@@ -28,7 +28,9 @@ ts(){ date +%H:%M:%S 2>/dev/null || cut -d. -f1 /proc/uptime; }
 # blocking call hang the whole module/payload). See payload.sh for the rationale.
 if command -v timeout >/dev/null 2>&1; then T(){ _t=$1; shift; timeout "$_t" "$@"; }
 else T(){ _t=$1; shift; "$@" & _tp=$!; ( sleep "$_t"; kill -9 "$_tp" 2>/dev/null ) >/dev/null 2>&1 & _tw=$!; wait "$_tp" 2>/dev/null; _tr=$?; { kill "$_tw"; wait "$_tw"; } >/dev/null 2>&1; return "$_tr"; }; fi   # reap the killed watchdog under a redirect: no "Terminated (sleep ...; kill -9 ...)" job notice in the logs
-sec(){ echo "===== $* [$(ts)] =====" >>"$L"; sync 2>/dev/null; }
+sec(){ echo "===== $* [$(ts)] =====" >>"$L"
+  # During automatic AA bring-up the payload already flushes the stick every 5 s.
+  [ -n "${NDG_SECTION_SYNC_PID:-}" ] && kill -0 "$NDG_SECTION_SYNC_PID" 2>/dev/null || sync 2>/dev/null; }
 run(){ _t=$1; shift; echo "+ $*" >>"$L"; T "$_t" "$@" >>"$L" 2>&1; _rr=$?; echo "  rc=$_rr [$(ts)]" >>"$L"; return "$_rr"; }   # returns the command's rc (was always 0: `run ... || STOP` never fired)
 # app/session bus (appphev, vbtd and other vendor services live here, NOT --system). /tmp/session_appmgr* is
 # often absent in our context -> fall back to a running session-bus app's /proc environ.

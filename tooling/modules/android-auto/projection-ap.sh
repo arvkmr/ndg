@@ -13,8 +13,8 @@ LOCK=/run/.ndg_projection_ap.lock
 WLAN=wlan0
 IP=10.10.0.1
 usage(){ echo "usage: $0 acquire aa|carplay PID SSID PSK CHANNEL BUSYBOX [HIDDEN] | release aa|carplay | verify aa|carplay [PID] | guard"; exit 2; }
-T0=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1)
-el(){ echo "$(( $(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1) - ${T0:-0} ))"; }   # seconds since this call started
+IFS=. read -r T0 _rest 2>/dev/null < /proc/uptime || T0=0
+el(){ IFS=. read -r _now _rest 2>/dev/null < /proc/uptime || _now=$T0; echo "$((_now - T0))"; }   # seconds since this call started
 # tmo SECS CMD... : run CMD with a silent watchdog (no "Terminated" job notices in the caller's log)
 tmo(){ _t=$1; shift; "$@" & _p=$!; ( sleep "$_t"; kill -9 "$_p" 2>/dev/null ) >/dev/null 2>&1 & _w=$!
   wait "$_p" 2>/dev/null; _r=$?; { kill "$_w"; wait "$_w"; } >/dev/null 2>&1; return "$_r"; }
@@ -39,7 +39,8 @@ live_owners(){
     p=$(cat "$f" 2>/dev/null)
     [ -n "$p" ] && [ -d "/proc/$p" ] || { rm -f "$f"; continue; }
   done
-  ls "$ROOT"/owners/* 2>/dev/null | sed -n '1p'
+  for f in "$ROOT"/owners/*; do [ -f "$f" ] && { echo "$f"; break; }; done
+  return 0
 }
 # same SSID/channel/key as the running AP
 ap_same(){ [ "$(cat "$ROOT/ssid" 2>/dev/null)" = "$1" ] && [ "$(cat "$ROOT/channel" 2>/dev/null)" = "$2" ] && [ "$(cat "$ROOT/psk" 2>/dev/null)" = "$3" ]; }
@@ -145,13 +146,18 @@ case "$1" in
     case "$owner" in aa|carplay) ;; *) usage;; esac
     case "$ch" in 36|40|44|48|149|153|157|161) ;; *) echo "unsupported shared AP channel: $ch"; exit 2;; esac
     [ ${#psk} -ge 8 ] || { echo "shared AP PSK is too short"; exit 2; }
-    lock; mkdir -p "$ROOT/owners"
+    lock
+    # A fresh boot with no interface has no previous AP to take down. Retain
+    # full cleanup for a replug, stale state or an existing client interface.
+    _fresh=0; [ -d "$ROOT" ] || [ -d "/sys/class/net/$WLAN" ] || _fresh=1
+    mkdir -p "$ROOT/owners"
     if ap_up "$ssid" "$ch" "$psk"; then echo "ap: shared AP already up - adding $owner"
     else
-      live_owners >/dev/null
-      if [ -n "$(live_owners)" ] && ! ap_same "$ssid" "$ch" "$psk"; then echo "AP already owned with different config; refusing to interrupt the other projection"; exit 1; fi
-      [ -n "$(live_owners)" ] && echo "ap: same-config AP of $(ls "$ROOT"/owners 2>/dev/null | tr '\n' ' ')is not healthy - rebuilding it"
-      [ -d "$ROOT" ] && ap_down quick >/dev/null 2>&1
+      # The supervisor lock protects this owner snapshot throughout acquire.
+      _owners=$(live_owners)
+      if [ -n "$_owners" ] && ! ap_same "$ssid" "$ch" "$psk"; then echo "AP already owned with different config; refusing to interrupt the other projection"; exit 1; fi
+      [ -n "$_owners" ] && echo "ap: same-config AP of $(ls "$ROOT"/owners 2>/dev/null | tr '\n' ' ')is not healthy - rebuilding it"
+      [ "$_fresh" = 1 ] || ap_down quick >/dev/null 2>&1
       mkdir -p "$ROOT/owners"
       start_ap "$ssid" "$psk" "$ch" "$bb" "$hidden" || { echo "ap: start failed after $(el)s"; ap_down >/dev/null 2>&1; exit 1; }
     fi

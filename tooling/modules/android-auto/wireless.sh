@@ -75,6 +75,7 @@ dltgrab(){   # the car's own DLT lines about the notice / resets / video focus /
       if command -v dlt-convert >/dev/null 2>&1; then dlt-convert -a "$f" 2>/dev/null | grep -E "$PAT" | tail -n 200
       else strings "$f" 2>/dev/null | grep -E "$PAT" | tail -n 150; fi; done; } 2>&1 | ndg_scrub >> "$OUT/dlt_aa_notice.txt"; }
 MODE="${NDG_AA_MODE:-selftest}"
+if [ "$FAST" = 1 ] && [ "$MODE" = full ]; then NDG_SECTION_SYNC_PID=${AA_PLUG_SYNC:-}; fi
 BIN="$NDG_CODE/bin"
 EXP_APP=8f0096bcc0734d4c9766c15bac54c42f302ed7057182c2573b5ac543913960e3,726c69ce627e9183771d11bdfac9acf9d92286a9b6c1a0d88bfbd6b5ac5a7d50
 EXP_LHU=11048155923138422fa3028017172761d6b40810d344d697e87669336ec95267,59c31ae0359a8720e75afc3ee3037c3c18f15ffba71347fb46dd5d9691726865
@@ -120,7 +121,14 @@ send(){ [ -p "$1" ] && { [ "$FAST" = 1 ] && { fifo_put "$1" "$2"; return $?; }; 
 # fast mode: a FIFO whose reader died (AppProjection restarted under us) would block `echo >` forever: write it from a
 # subshell and give up after 3 s (a flag file, not kill -0, tells us it finished)
 fifo_put(){ _ff=/tmp/.ndg_aa_fput.$$; rm -f "$_ff"; ( echo "$2" > "$1" && : > "$_ff" ) </dev/null >/dev/null 2>&1 & _fq=$!; _fi=0
-  while [ ! -f "$_ff" ] && [ "$_fi" -lt 12 ]; do sleep 0.25; _fi=$((_fi+1)); done
+  # Most writes complete immediately. Keep the 3 s ceiling for a lost reader.
+  if [ ! -f "$_ff" ] && sleep 0.05 2>/dev/null; then
+    [ -f "$_ff" ] || sleep 0.20; _fi=1
+    while [ ! -f "$_ff" ] && [ "$_fi" -lt 12 ]; do sleep 0.25; _fi=$((_fi+1)); done
+  else
+    # Some BusyBox builds accept only integer sleep arguments.
+    while [ ! -f "$_ff" ] && [ "$_fi" -lt 3 ]; do sleep 1; _fi=$((_fi+1)); done
+  fi
   [ -f "$_ff" ] && { rm -f "$_ff"; return 0; }; kill -9 "$_fq" 2>/dev/null; echo "  (command FIFO $1: no reader within 3 s - helper gone?)" >>"$L"; return 1; }
 # fast mode: lines of native.log now / wait (0.25 s steps, max $3 quarter-seconds) for PATTERN in lines after line $1
 nlc(){ _c=$(wc -l < "$NLOG" 2>/dev/null); echo "${_c:-0}"; }
@@ -184,7 +192,7 @@ wait_log(){ i=0; while [ $i -lt "$3" ]; do grep -qE "$2" "$1" 2>/dev/null && ret
 # /tmp/.ndg_aa_status = the WIRELESS start's progress line (the AA page + session watcher read it): only full mode
 # writes it. A wired/selftest run's "receiver libraries ready" / "WIRED helper ready in AppProjection" lines made the page
 # show "Starting..." for wireless AA that was never started.
-mark(){ _up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null); echo "### up=${_up:-?} $*" >>"$L"
+mark(){ read -r _up _unused 2>/dev/null < /proc/uptime || _up=""; echo "### up=${_up:-?} $*" >>"$L"
   [ "$MODE" = full ] && printf '%s %s\n' "$(ts)" "$*" > /tmp/.ndg_aa_status 2>/dev/null; return 0; }
 # a Stop (81) / restart during bring-up: honoured between stages, not only once S9 is reached
 chk_stop(){ [ -f "$STOPF" ] || return 0; mark "STOPPED during bring-up ($1) - Stop / restart requested"; teardown "stop at $1"; finish 0; }
@@ -228,7 +236,8 @@ if [ "$MODE" = full ] && grep -q '^AA_WIRELESS_OK=0' /tmp/.ndg_car.conf 2>/dev/n
 # (a few small reads), in the background when the slow one-off /Data search would still have to run first.
 if [ "$FAST" = 1 ]; then
   # the plug-time probe (payload.sh) already logged the stored flag before anything of ours ran: no second read here
-  if grep -q "NOTICE_PROBE plug " /tmp/.ndg_aa_notice.log 2>/dev/null; then echo "  notice probe: plug-time probe already logged this boot - skipped (AA_FAST_START=1)" >>"$L"
+  if [ -n "${AA_PLUG_SAMPLE:-}" ] && [ -n "${AA_PLUG_SYNC:-}" ]; then echo "  notice probe: using background plug probe" >>"$L"
+  elif grep -q "NOTICE_PROBE plug " /tmp/.ndg_aa_notice.log 2>/dev/null; then echo "  notice probe: plug-time probe already logged this boot - skipped (AA_FAST_START=1)" >>"$L"
   else probe_bg "76-start(before-native-helper,async)"; fi
   # fingerprints: 4 sha256 in parallel in the background (serially ~15 s at boot), joined below before S1/S2
   : > "$T0F"   # S2b: a shim status written after this = this run's
@@ -468,8 +477,12 @@ _n0=$(wc -l < "$NLOG" 2>/dev/null); _n0=${_n0:-0}; _v0=$(wc -l < "$VLOG" 2>/dev/
 newlines(){ _nc=$(wc -l < "$NLOG" 2>/dev/null); [ "${_nc:-0}" -lt "$_n0" ] && _n0=0   # file replaced -> from its start
   _vc=$(wc -l < "$VLOG" 2>/dev/null); [ "${_vc:-0}" -lt "$_v0" ] && _v0=0
   { tail -n +$((_n0+1)) "$NLOG"; tail -n +$((_v0+1)) "$VLOG"; } 2>/dev/null; }
-send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"; sleep 1
-_i6=0; while [ "$_i6" -lt 5 ] && ! newlines | grep -q "bridge: waiting for the SPP bridge"; do sleep 1; _i6=$((_i6+1)); done
+send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"
+_i6=0
+if [ "$FAST" != 1 ]; then sleep 1; _i6=1; fi
+while [ "$_i6" -lt 6 ] && ! newlines | grep -q "bridge: waiting for the SPP bridge"; do
+  sleep 1; _i6=$((_i6+1))
+done
 newlines | grep -q "bridge: waiting for the SPP bridge" && mark "S6 native listening on $D/spp.sock" || { mark "STOP: native start failed"; teardown native-start; finish 7; }
 
 chk_stop S7
@@ -522,6 +535,7 @@ done
 rm -f "$_lr"
 [ "$_listen" = 1 ] && mark "S8 ListenSPP accepted after ${_li} retries" || mark "S8 ListenSPP failed after ${_li} retries (see D-Bus replies)"
 
+unset NDG_SECTION_SYNC_PID   # flush the completed startup log before the long phone wait
 sec "S9 waiting up to ${PJ_WAIT}s for the phone"
 i=0; got=""; SNAP=$D/.s9snap.$$
 while [ $i -lt "$PJ_WAIT" ]; do
@@ -533,9 +547,9 @@ while [ $i -lt "$PJ_WAIT" ]; do
     case "$got" in *"[$m]"*) continue;; esac
     # the shared bridge logs "SPP_CONNECTED: CarPlay iAP2 ..." too: only an Android Auto link is the phone we wait for
     _pat=$m; [ "$m" = SPP_CONNECTED ] && _pat="SPP_CONNECTED: Android Auto"
-    if grep -q "$_pat" "$SNAP" 2>/dev/null; then got="$got[$m]"; mark "S9 $m  (+${i}s)"; fi
+    if grep -q "$_pat" "$SNAP" 2>/dev/null; then got="${got}[$m]"; mark "S9 $m  (+${i}s)"; fi
   done
-  case "$got" in *"[CP_SPP]"*) ;; *) grep -q "SPP_CONNECTED: CarPlay" "$SNAP" 2>/dev/null && { got="$got[CP_SPP]"; mark "S9 an iPhone opened CarPlay iAP2 on the shared bridge (CarPlay's link, not ours)  (+${i}s)"; };; esac
+  case "$got" in *"[CP_SPP]"*) ;; *) grep -q "SPP_CONNECTED: CarPlay" "$SNAP" 2>/dev/null && { got="${got}[CP_SPP]"; mark "S9 an iPhone opened CarPlay iAP2 on the shared bridge (CarPlay's link, not ours)  (+${i}s)"; };; esac
   case "$got" in *PHONE_TCP_CONNECTED*) break;; esac
   [ -f "$STOPF" ] && { mark "STOP requested (81)"; break; }
   [ "$FAST" = 1 ] && { helper_check S9; spp_keepalive; }

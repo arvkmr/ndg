@@ -165,6 +165,15 @@ grep -E '^[A-Z][A-Z0-9_]{1,40}=[0-9]+' "$CODE/ndg-settings.default.conf" 2>/dev/
 # <<< mod:aa-cluster-tbt
 # the first KEY= line's leading digits; the shell's own read (setv runs ~40x at plug: was sed + head each time)
 setv(){ while IFS='=' read -r _sk _sv; do [ "$_sk" = "$1" ] && { echo "${_sv%%[!0-9]*}"; return 0; }; done 2>/dev/null < /tmp/.ndg_settings.conf; }
+# Start the read-only stability observation while the rest of plug setup runs.
+# The same shell execs the RAM copy. A missing sample just means a normal wait.
+if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then
+  unset NDG_PLUG_SAMPLE
+  if [ "$(setv AA_WIRELESS_AUTO)" = 1 ] && [ -r "$CODE/modules/android-auto/_aa_pid.sh" ]; then
+    NDG_PLUG_SAMPLE=$( . "$CODE/modules/android-auto/_aa_pid.sh"; aa_fast_on && aa_plug_sample )
+    export NDG_PLUG_SAMPLE
+  fi
+fi
 # PRIVACY (tooling/docs/PRIVACY.md): identifiers are scrubbed while they are written (ndg_scrub, one awk per stream);
 # credentials are never copied. LOG_RAW=1 (Developer tools) keeps raw identifiers for the owner's own debugging.
 . "$CODE/modules/_privacy.sh"; ndg_priv_init "$HERE"
@@ -269,7 +278,13 @@ fi
 # reads the Android Auto first-use-notice state as the car left it, before anything of ours runs (capped at 5 s: the
 # startup notice bind ran just before it; the probe reads AA state only). Log /tmp/.ndg_aa_notice.log, copied into this plug's folder at the end.
 if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ -f "$CODE/modules/android-auto/_aa_notice_probe.sh" ]; then
-  T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"
+  if [ -n "${NDG_PLUG_SAMPLE:-}" ]; then
+    # Diagnostic only. Do not hold the RAM handoff for a slow store scan.
+    ( T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug ) </dev/null >/dev/null 2>&1 &
+    stamp "AA notice probe launched (background)"
+  else
+    T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"
+  fi
 fi
 if [ -n "$RTCP" ]; then
   wait "$RTCP" 2>/dev/null
@@ -305,7 +320,7 @@ if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WI
       _pf="$HERE/.ndg_aa_psk"; _psk=$(tr -cd 'A-Za-z0-9' 2>/dev/null < "$_pf" | head -c 32)
       if [ ${#_psk} -lt 12 ]; then _psk=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16); [ ${#_psk} -ge 12 ] && printf '%s\n' "$_psk" >"$_pf"; fi
       if [ ${#_psk} -ge 12 ] && [ "$(setv AA_WIRELESS_AUTO)" = 1 ]; then
-        ( PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+        ( AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi
       ;;

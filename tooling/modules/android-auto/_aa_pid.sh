@@ -5,12 +5,12 @@
 # the first pid found it gone ("ndg_inject: refuse: pid N TracerPid=-1 (missing or already traced)") and the whole
 # start stopped. A slow read-only /Data search used to hide that window; with it gone the race showed.
 AA_PROC=${AA_PROC:-/proc}        # (overridable for the host test only)
-aa_uptime(){ cut -d. -f1 "$AA_PROC/uptime" 2>/dev/null; }
+aa_uptime(){ IFS=. read -r _seconds _rest 2>/dev/null < "$AA_PROC/uptime" && echo "$_seconds"; }
 aa_pid_of(){ for _q in $(pidof "$1" 2>/dev/null); do echo "$_q"; return 0; done; return 1; }
 # rc 0 while PID's /proc status is readable (the process exists and is not a zombie being reaped)
 aa_proc_ok(){ [ -n "$1" ] && grep -q '^TracerPid:' "$AA_PROC/$1/status" 2>/dev/null; }
 # seconds since PID started (/proc/PID/stat field 22, USER_HZ = 100); nothing if gone
-aa_proc_age(){ _s=$(cat "$AA_PROC/$1/stat" 2>/dev/null) || return 1; [ -n "$_s" ] || return 1
+aa_proc_age(){ IFS= read -r _s 2>/dev/null < "$AA_PROC/$1/stat" || return 1; [ -n "$_s" ] || return 1
   _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; _u=$(aa_uptime); echo $(( ${_u:-0} - $1 / 100 )); }
 
 # aa_stable_pid NAME [STABLE_S=8] [MAX_S=90] [LOG]  -> echoes the pid. rc 0 = stable, 1 = not stable in MAX_S
@@ -25,11 +25,30 @@ aa_proc_age(){ _s=$(cat "$AA_PROC/$1/stat" 2>/dev/null) || return 1; [ -n "$_s" 
 # fresh watch is still required. AA_FAST_START=0: nothing read or written here, the old behaviour.
 AA_STABLE_CACHE=${AA_STABLE_CACHE:-/tmp/.ndg_aa_stable}
 aa_fast_on(){ _af=${AA_FAST_START:-$(sed -n 's/^AA_FAST_START=\([01]\).*/\1/p' /tmp/.ndg_settings.conf 2>/dev/null | head -n 1)}; [ "${_af:-1}" = 1 ]; }
-aa_proc_start(){ _s=$(cat "$AA_PROC/$1/stat" 2>/dev/null) || return 1; _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; echo "$1"; }
+aa_proc_start(){ IFS= read -r _s 2>/dev/null < "$AA_PROC/$1/stat" || return 1; _s=${_s##*) }; set -- $_s; [ $# -ge 20 ] || return 1; shift 19; echo "$1"; }
+# On a fast automatic start, observe AppProjection before the RAM copy. Carry only
+# a read-only sample across exec. The normal watch is the fallback on any change.
+aa_plug_sample(){
+  _ap=$(aa_pid_of AppProjection) && aa_proc_ok "$_ap" || return 1
+  _at=$(aa_proc_start "$_ap") && _au=$(aa_uptime) || return 1
+  case "$_at" in ''|*[!0-9]*) return 1;; esac
+  [ "${_au:-0}" -ge "${AA_FAST_MIN_UP:-45}" ] || return 1
+  echo "$_ap $_at $_au"
+}
 aa_stable_pid(){
   _sn=$1; _ss=${2:-8}; _sm=${3:-90}; _sl=${4:-/dev/null}; _sw=0; _sp=""; _sseen=0
   if aa_fast_on; then
     _p=$(aa_pid_of "$_sn"); _su=$(aa_uptime)
+    if [ "$_sn" = AppProjection ] && [ -n "${AA_PLUG_SAMPLE:-}" ] && [ -n "$_p" ]; then
+      _then=${AA_PLUG_SAMPLE##* }
+      # Uptime is truncated. Discount one whole second so we never round the observation up.
+      if [ "$_then" -ge "${AA_FAST_MIN_UP:-45}" ] 2>/dev/null && [ "${_su:-0}" -gt "$_then" ] &&
+         aa_proc_ok "$_p" && _birth=$(aa_proc_start "$_p") && [ -n "$_birth" ] &&
+         [ "$AA_PLUG_SAMPLE" = "$_p $_birth $_then" ]; then
+        _sp=$_p; _sseen=$((_then + 1 - _su))
+        echo "pid-wait: $_sn pid $_p observed for $((-_sseen))s during plug setup" >>"$_sl"
+      fi
+    fi
     if [ -n "$_p" ] && [ "${_su:-0}" -ge "${AA_FAST_MIN_UP:-45}" ] && aa_proc_ok "$_p" && \
        [ "$(cat "$AA_STABLE_CACHE.$_sn" 2>/dev/null)" = "$_p $(aa_proc_start "$_p")" ]; then
       echo "pid-wait: $_sn pid $_p already confirmed stable this boot (AA_FAST_START=1, uptime ${_su}s)" >>"$_sl"; echo "$_p"; return 0; fi

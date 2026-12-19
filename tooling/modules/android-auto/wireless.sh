@@ -25,9 +25,23 @@
 #                     AA_OPEN_DELAY s (4) after it is enabled and the start-up Confirm is done
 #   Evidence: android-auto/_aa_notice_probe.sh reads the stored flag from /Data READ-ONLY at each stage (NOTICE_PROBE lines ->
 #   aa_notice_probe.log), aastate/aawatch in native.log, AA_IDENTITY lines, dlt_aa_notice.txt (car's DLT, timestamps).
-. "$(dirname "$0")/../_common.sh"
-. "$(dirname "$0")/projection-config.sh"
-. "$(dirname "$0")/_aa_state.sh"
+# Timestamp the gaps between the wrapper, common setup and hotspot configuration.
+# CPU counters are cumulative Linux ticks, not percentages. No extra sampling loop.
+aa_phase(){
+  [ "${NDG_AA_TRACE:-0}" = 1 ] || return 0
+  read -r _pt _unused 2>/dev/null < /proc/uptime || return 0
+  read -r _cpu _usr _nice _sys _idle _io _irq _soft _steal _rest 2>/dev/null < /proc/stat || return 0
+  _row="AA_PHASE $_pt $1 cpu=$_usr,$_nice,$_sys,$_idle,$_io,$_irq,$_soft,$_steal"
+  if [ "$1" = entry ]; then _entry_row=$_row; else echo "$_row" >> "$L"; fi
+}
+aa_phase entry
+case "$0" in */*) _aa_dir=${0%/*};; *) _aa_dir=.;; esac
+. "$_aa_dir/../_common.sh"
+[ -z "${_entry_row:-}" ] || echo "$_entry_row" >> "$L"
+aa_phase common
+. "$_aa_dir/projection-config.sh"
+. "$_aa_dir/_aa_state.sh"
+aa_phase config
 # The settings file is already numeric. Use the first match as payload.sh does.
 sv(){ while IFS='=' read -r _key _value; do
   [ "$_key" = "$1" ] && { echo "${_value%%[!0-9]*}"; return 0; }
@@ -229,6 +243,7 @@ if [ "${NDG_REVERT:-0}" = 1 ]; then
   sleep 6; echo "AppProjection now pid=$(pidof1 AppProjection)" >>"$L"; finish 0
 fi
 
+aa_phase guards
 sec "S0 guards (mode=$MODE)"
 case "$MODE" in selftest|full|wired) ;; *) mark "REFUSED: unknown NDG_AA_MODE=$MODE"; finish 2;; esac
 mark "S0 starting wireless Android Auto (checks)"   # replaces the previous run's last line at once (full mode only)
@@ -306,6 +321,7 @@ mkdir -p "$D"; chmod 777 "$D"
 command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$D" >>"$L" 2>&1
 echo "  $D smack=$(cat /proc/self/attr/current 2>/dev/null)->dir $(ls -Zd "$D" 2>/dev/null | awk '{print $1}')" >>"$L"
 
+aa_phase staging
 sec "S1 stage binaries on an exec-capable tmpfs (USB is noexec)"
 STG=""; for c in /run /tmp; do
   # NOT awk -v (crashes on the car's busybox, on-car); shell parse; require a RAM-only tmpfs, not noexec
@@ -337,6 +353,7 @@ BGD=""
 bg_rc(){ _bw=0; while [ ! -f "$BGD/$1" ] && [ "$_bw" -lt $(($2*4)) ]; do sleep 0.25; _bw=$((_bw+1)); done; cat "$BGD/$1" 2>/dev/null || echo 124; }
 if [ "$FAST" = 1 ] && [ "$MODE" = full ]; then
   BGD=/tmp/.ndg_aa_bg.$$; rm -rf "$BGD"; mkdir -p "$BGD"
+  aa_phase parallel
   sec "S4+S7 started in the background (AA_FAST_START=1): shared AP + vbtd bridge, alongside S2/S3"
   ( _r=1; for _try in 1 2; do
       if run 45 sh "$NDG_MODS/android-auto/projection-ap.sh" acquire aa "$$" "$PJ_SSID" "$PJ_PSK" "$CH" "$STG/busybox" "$APH" && \
@@ -419,6 +436,7 @@ if [ "$MODE" != full ]; then
 fi
 
 # ================================================================ FULL MODE
+aa_phase hotspot_join
 sec "S4 shared 5 GHz projection AP: $PJ_SSID ch$CH ($FREQ MHz) $IP"
 chk_stop S4
 # acquire is bounded inside projection-ap.sh; on-car it took 7-30 s (once killed by a 30 s watchdog with rc=137 while the
@@ -439,6 +457,7 @@ fi
 BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null)
 mark "S4 AP-ENABLED shared AP ready $PJ_SSID bssid=$(ndg_hash "$BSSID" mac) (AA owns a reference)"
 
+aa_phase hotspot_ready
 sec "S5 firewall: :5288 only from the AP subnet; DHCP on $W0"
 iptables -I INPUT 1 -p tcp --dport 5288 -j DROP
 iptables -I INPUT 1 -i "$W0" -p tcp --dport 5288 -s 10.10.0.0/24 -j ACCEPT
@@ -519,6 +538,7 @@ if [ "$FAST" = 1 ]; then
     run 45 sh "$NDG_MODS/android-auto/projection-ap.sh" acquire aa "$$" "$PJ_SSID" "$PJ_PSK" "$CH" "$STG/busybox" "$APH" || { mark "STOP: shared AP lost before ListenSPP"; teardown ap-lost; finish 7; }; }
 fi
 
+aa_phase listener
 sec "S8 vendor ListenSPP (Android Auto UUID) - phone: open Android Auto / reconnect BT now"
 _listen=0; _li=0; _lr=/tmp/.ndg_aa_listen.$$; _lmax=8; [ "$FAST" = 1 ] && _lmax=$((8 + ${AA_SPP_READY_WAIT:-45}))
 while [ "$_li" -lt "$_lmax" ]; do
@@ -538,6 +558,7 @@ rm -f "$_lr"
 [ "$_listen" = 1 ] && mark "S8 ListenSPP accepted after ${_li} retries" || mark "S8 ListenSPP failed after ${_li} retries (see D-Bus replies)"
 
 unset NDG_SECTION_SYNC_PID   # flush the completed startup log before the long phone wait
+aa_phase waiting
 sec "S9 waiting up to ${PJ_WAIT}s for the phone"
 i=0; got=""; SNAP=$D/.s9snap.$$
 while [ $i -lt "$PJ_WAIT" ]; do

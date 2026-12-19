@@ -15,9 +15,25 @@
 #          Ioniq 5 NE, Ioniq 6 CE, EV6 CV) · unknown (worst of newgui/eco3, and ok/exp drop to try).
 # Writes only /tmp. Never touches the car.
 HERE=$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd); CONF="$HERE/ndg-support.conf"; CC=${NDG_TEST_CC:-/tmp/.ndg_car.conf}; OUT=${NDG_TEST_OUT:-/tmp/.ndg_support.json}
-kv(){ sed -n "s/^$1=\(.*\)$/\1/p" "$2" 2>/dev/null | tail -n 1; }
-CT=$(kv CARTYPE $CC); GUI=$(kv GUI $CC); FW=$(kv FW $CC); WIFI=$(kv WIFI_HW $CC); WIFI=${WIFI:--1}; PCB=$(kv PCB $CC); SINON=$(kv SINON $CC); SINON=${SINON:--1}; LAUNCHER=$(kv LAUNCHER $CC); TRY=$(kv TRY_UNTESTED /tmp/.ndg_settings.conf | tr -cd 0-9); TRY=${TRY:-0}
-TRY3=$(kv TRY_3D_CAN /tmp/.ndg_settings.conf | tr -cd 0-9); TRY3=${TRY3:-0}
+# Each file needs only one pass. Keep the last value just as the old
+# sed | tail lookup did. Read keys as data and never source either file.
+CT= GUI= FW= WIFI= PCB= SINON= LAUNCHER= TRY= TRY3=
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    CARTYPE=*) CT=${line#*=};; GUI=*) GUI=${line#*=};; FW=*) FW=${line#*=};;
+    WIFI_HW=*) WIFI=${line#*=};; PCB=*) PCB=${line#*=};; SINON=*) SINON=${line#*=};;
+    LAUNCHER=*) LAUNCHER=${line#*=};;
+  esac
+done 2>/dev/null < "$CC"
+WIFI=${WIFI:--1}; SINON=${SINON:--1}
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    TRY_UNTESTED=*) TRY=${line#*=};; TRY_3D_CAN=*) TRY3=${line#*=};;
+  esac
+done 2>/dev/null < /tmp/.ndg_settings.conf
+case "$TRY" in *[!0-9]*) TRY=$(printf '%s' "$TRY" | tr -cd 0-9);; esac
+case "$TRY3" in *[!0-9]*) TRY3=$(printf '%s' "$TRY3" | tr -cd 0-9);; esac
+TRY=${TRY:-0}; TRY3=${TRY3:-0}
 case "$CT" in
   AX) CLASS=inster; NAME="Inster";;
   NE) CLASS=eco3; NAME="Ioniq 5";;  CE) CLASS=eco3; NAME="Ioniq 6";;  CV|CV1) CLASS=eco3; NAME="EV6";;
@@ -46,7 +62,8 @@ case "$FW" in
   '')      FWOK=-1; FWT=try; FWN="head-unit software version not read";;
   *)       FWOK=0; FWT=no;  FWN="not a validated build: the in-process patches switch themselves off";;
 esac
-js(){ printf '%s' "$1" | tr -d '"\\' | tr -d '[:cntrl:]'; }
+js(){ case "$1" in *[!A-Za-z0-9._:\ -]*) ;; *) printf '%s' "$1"; return;; esac
+  printf '%s' "$1" | tr -d '"\\' | tr -d '[:cntrl:]'; }
 T=""; N=""; RUNS=""
 if [ -f "$CONF" ]; then
   # one awk for every module (was ~8 forks per module in a shell loop: ~190 forks, seconds at boot on the car).

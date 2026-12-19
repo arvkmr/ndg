@@ -1,0 +1,163 @@
+--- a/payload.sh
++++ b/payload.sh
+@@ -258,7 +258,8 @@
+   ( prepare_runtime ) </dev/null >/dev/null 2>&1 & RTCP=$!
+ }
+-if [ -n "${NDG_PLUG_SAMPLE:-}" ] && [ ! -e "$RT" ] && [ ! -e "$RT.new" ] &&
++if [ ! -e "$RT" ] && [ ! -e "$RT.new" ] &&
+    [ ! -e /tmp/.ndg_aa76.pid ] && ! killp_needed && [ "$(setv CP_WIRELESS_AUTO)" != 1 ]; then
+-  start_copy
++  if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then export NDG_EV6_FRESH=$$; fi
++  if [ -n "${NDG_PLUG_SAMPLE:-}" ]; then start_copy; fi
+ fi
+
+@@ -371,6 +372,8 @@
+         if [ "$_AA_LIGHT" = 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ]; then _trace=1; fi
+         ( NDG_AA_TRACE="$_trace" NDG_AA_LIGHT_LOGS="$_AA_LIGHT" AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
++        _ev6_receiver=$!
+         EV6_AUTO=launched
+         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
++        _ev6_launch=${_ndg_up%%.*}
+       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi
+       ;;
+@@ -385,4 +388,15 @@
+ fi
+
++EV6_FIRST=0
++EV6_RELEASE=standard
++if [ "$AAEARLY" = 1 ] && [ -r "$CODE/modules/android-auto/_aa_first.sh" ]; then
++  . "$CODE/modules/android-auto/_aa_first.sh"
++  ev6_requested && EV6_FIRST=1
++fi
++start_capture(){
++  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
++  stamp "system log capture started (background, 5 min) -> system/"
++}
++EV6_CAPTURE=0
+ # ============================================================ 0c. START-UP SYSTEM LOG CAPTURE (SYSLOG_CAPTURE=1; read-only)
+ # After dispatching wireless startup so the first minutes of boot are covered (a vendor app restarted / crashed in the first ~60 s):
+@@ -399,6 +413,5 @@
+       else if ($0 ~ /FAT-fs \(sd[a-z][0-9]*\):/) print t, "fat-message"
+     }' > "$OUT/usb-boot.log" ) </dev/null >/dev/null 2>&1 &
+-  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
+-  stamp "system log capture started (background, 5 min) -> system/"
++  if [ "$EV6_FIRST" = 1 ]; then EV6_CAPTURE=1; else start_capture; fi
+ fi
+ # ============================================================ 2. HUB (deadline: before Settings is first opened)
+@@ -422,4 +435,6 @@
+   [ -f "$MSTATE" ] && echo "previous hub still bound (earlier run / stick replug) -> tearing it down first" >>"$L"
+   menu_down
++fi
++start_hub(){
+   # Lives in AppHomeScreen so pages can bind the vendor's live models (AppPHEVModel etc.).
+   # SAFETY: only a ~25-line tile+Loader block is added to the vendor file, before its root's closing brace;
+@@ -463,5 +478,6 @@
+   else echo "  compass graph: skip (target/panel missing or already bound)" >>"$L"; fi
+   else echo "  compass graph: off (developer tools off)" >>"$L"; fi
+-fi
++}
++if [ "$HUB" = 1 ] && [ "$EV6_FIRST" != 1 ]; then start_hub; fi
+
+ if [ "$SUBRUN" != 1 ]; then
+@@ -526,4 +542,12 @@
+ _drop=""          # modules whose pages/cards the hub hides on this car (none now: see the support tiers)
+ EVOK=$(sed -n 's/^EV_MODEL_OK=\([01]\)$/\1/p' /tmp/.ndg_car.conf 2>/dev/null | tail -n 1); EVOK=${EVOK:-0}
++# Hardware alone is not an EV6 identifier. Release a tentative hold on mismatch.
++if [ "$EV6_FIRST" = 1 ] && ! ev6_car "$_ct" "$_pvv"; then
++  EV6_FIRST=0
++  if [ "$EV6_CAPTURE" = 1 ]; then start_capture; fi
++  start_hub
++fi
++if [ "$EV6_FIRST" = 1 ]; then stamp "EV6 AA-first car identification complete"; fi
++start_build_info(){
+ # /tmp/.ndg_build.json: the hub hides what this build/car does not have (format: tooling/modules/MODULES.conf header)
+ _fj=""; for _f in $NDG_FEATURES; do case " $_drop " in *" $_f "*) continue;; esac; _fj="${_fj:+$_fj,}\"$_f\""; done
+@@ -533,6 +557,9 @@
+ stamp "car identity + build json written"
+ [ -f "$CODE/modules/core/switch-build.sh" ] && sh "$CODE/modules/core/switch-build.sh" status >>"$L" 2>&1   # builds on this stick -> /tmp/.ndg_builds.json
++}
++[ "$EV6_FIRST" = 1 ] || start_build_info
+ echo "$HERE/recordings" > /tmp/.ndg_rec_dir   # recordings/can|screen/<ts>/
+
++start_decoder(){
+ # ============================================================ 4. CAN DECODER (receive-only; never transmits, never touches link state)
+ # Same frames AppHomeScreen's QCANControllerListener reads. Listens on EVERY /sys/class/net/canN; decodes live values into
+@@ -548,14 +575,26 @@
+ CANREC=$(setv CAN_RECORD); case "$CANREC" in 0|1) ;; *) CANREC=1;; esac
+ CANRECF="$HERE/recordings/can/$TS/can_all.log"
++enable_recording(){
+ if [ "$CANREC" = 1 ]; then mkdir -p "${CANRECF%/*}"; printf '%s\n' "$CANRECF" > /tmp/.ndg_canrec.tmp && mv -f /tmp/.ndg_canrec.tmp /tmp/.ndg_canrec
+ else rm -f /tmp/.ndg_canrec; fi
++}
++# ndg_canrx checks for the recording path at runtime. Feed the EV model
++# immediately without opening a recording or probing free space at boot.
++if [ "$EV6_FIRST" = 1 ]; then rm -f /tmp/.ndg_canrec; else enable_recording; fi
+ if [ -x "$W/ndg_canrx" ]; then
+   NDG_LOG_RAW=$(setv LOG_RAW) "$W/ndg_canrx" /tmp/.ndg_can.json - 0 >>"$OUT/canrx.log" 2>&1 </dev/null &   # LOG_RAW=0: 0x515-0x517 + VIN-shaped frames zeroed
+-  echo "CAN decoder (receive-only) pid=$! (all canN -> /tmp/.ndg_can.json); recording $([ "$CANREC" = 1 ] && echo "ON -> $CANRECF" || echo "off (CAN_RECORD=0)")" >>"$L"
+-  if [ "$CANREC" = 1 ]; then _fk=$(df -Pk "$HERE" 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
++  echo "CAN decoder (receive-only) pid=$! (all canN -> /tmp/.ndg_can.json); recording $([ "$CANREC" = 1 ] && { [ "$EV6_FIRST" = 1 ] && echo "deferred" || echo "ON -> $CANRECF"; } || echo "off (CAN_RECORD=0)")" >>"$L"
++  if [ "$EV6_FIRST" != 1 ] && [ "$CANREC" = 1 ]; then _fk=$(df -Pk "$HERE" 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
+     # estimate from the parked capture: 1.20 MB in 90 s = 13.0 KB/s ~ 48 MB/h (98 % of it is can1)
+     echo "  recording: expect ~48 MB/h; stick free ${_fk:-?} KB -> ~$(( ${_fk:-0} / 1024 / 48 )) h; ndg_canrx logs the measured rate to canrx.log every 10 min" >>"$L"; fi
+   stamp "CAN decoder started"
+ else echo "CAN decoder: bin/ndg_canrx missing" >>"$L"; fi
++}
++EV6_DECODER_LATE=0
++if [ "$EV6_FIRST" = 1 ] && { [ "$EVOK" != 1 ] || [ "$(setv AA_EV_MODEL)" != 1 ]; }; then
++  EV6_DECODER_LATE=1
++else
++  start_decoder
++fi
+ rm -f /tmp/.ndg_cantx.logpath   # every plug: a new CAN TX log in this plug's folder
+
+@@ -580,4 +619,8 @@
+   echo "AA_CLUSTER_TBT=$(setv AA_CLUSTER_TBT) AA_PRECOND=${_pc:-0}: launched in background (nav receiver -> AppProjection, CANService follower)" >>"$L"
+ fi
++fi   # SUBRUN != 1
++
++start_extras(){
++if [ "$SUBRUN" != 1 ]; then
+ # AA_NAVI_MUTE=1: navi_mute.so -> AppNavi, so the factory nav's own cluster frames (free-drive lane strips, no-route arrows)
+ # stop fighting ours while AA or CarPlay guides; it mutes only while CANService keeps /tmp/.ndg_navi_mute fresh, and
+@@ -597,5 +640,5 @@
+   # the early start died (e.g. AppProjection restarted under it): start it once more here (Oldcustard 59baa46)
+   _aast=$(sed 's/^[^ ]* //' /tmp/.ndg_aa_status 2>/dev/null | head -n 1)
+-  if ! ( . "$CODE/modules/android-auto/_aa_state.sh"; aa_owner_pid >/dev/null ); then
++  if [ "$EV6_RELEASE" != stopped ] && ! ( . "$CODE/modules/android-auto/_aa_state.sh"; aa_owner_pid >/dev/null ); then
+     case "$_aast" in STOP:*)   # only a start that reported its stop; "no status yet" may still be starting (never race it)
+       ( AA_IF_RUNNING=keep PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+@@ -649,4 +692,6 @@
+   echo "runner pid=$! (log -> $OUT/runner.log)" >>"$L"; stamp "runner started"
+ fi
++}
++[ "$EV6_FIRST" = 1 ] || start_extras
+ # STICK PULLED (the maintainer: the stick is no longer a kill switch; a reboot without it is the failsafe): everything keeps
+ # running from RAM. Only what needs the stick stops: (1) logging: the eavesdrop captures, CAN recording, the sync loop; every
+@@ -665,4 +710,19 @@
+   echo $! > /tmp/.ndg_live_watcher   # the re-fire fallback at the top: alive = the stick never left
+   echo "unplug watcher pid=$! (stick pulled => logging + CAN transmit stop; the rest keeps running from RAM)" >>"$L"
++# The unplug watcher must be live before waiting. A removed stick must
++# never be used to start a new capture, recording or deferred job.
++if [ "$EV6_FIRST" = 1 ]; then
++  . "$CODE/modules/android-auto/_aa_state.sh"
++  stamp "EV6 AA-first waiting (45 s budget from wireless launch)"
++  ev6_wait "$_ev6_launch" "$_ev6_receiver" || exit 0
++  ev6_attached || exit 0
++  stamp "EV6 AA-first release=$EV6_RELEASE"
++  [ "$EV6_DECODER_LATE" = 1 ] && start_decoder
++  enable_recording
++  start_build_info
++  start_hub
++  start_extras
++  if [ "$EV6_CAPTURE" = 1 ]; then start_capture; fi
++fi
+ cat > "$OUT/INDEX.txt" <<NDGIDX
+ NDG plug session $TS  (${NDG_NAME:-NDG}, build $NDG_BUILD; one folder per plug in logs/; recordings in ../../recordings/)
+@@ -673,5 +733,5 @@
+   canrx.log                 CAN decoder (receive-only) messages: buses found, per-bus summary, rate
+   ../../recordings/can/$TS/can_all.log[.1 .2 ...]   CAN recording (Developer tools + CAN_RECORD=1): every CAN frame,
+-                            plug to unplug ("<t_ms> <if> <ID> <dlc|F<len>=CAN FD> <bytes>", '#' = comments). 50 MB per part. Replay: ndg_canrx --replay
++                            recording start to unplug ("<t_ms> <if> <ID> <dlc|F<len>=CAN FD> <bytes>", '#' = comments). 50 MB per part. Replay: ndg_canrx --replay
+   runner.log, <script>.log  hub buttons + their output
+   system/                   start-up system logs (SYSLOG_CAPTURE=1): SUMMARY.txt first, timeline.txt = vendor app restarts

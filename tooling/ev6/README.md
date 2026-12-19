@@ -83,3 +83,33 @@ some background tasks. The CPU counters in the wireless log are system-wide,
 so high CPU use or I/O wait is a clue, not attribution to a process.
 The three companion modules can share the five-second log flush while it is
 alive. Removing the card during startup can lose recent log lines.
+
+## EV6 Android Auto first
+
+Apply `aa-first.patch` after `parallel-startup.patch` to the EV6 package.
+Copy `_aa_first.sh` to `modules/android-auto/` and `ev6-startup.conf` to
+the package root. The prepared card includes all three. Test with
+`sh tooling/ev6/test_aa_first.sh "$EV6"`. To use the previous scheduling,
+set the single line in `ev6-startup.conf` to `AA_FIRST=0` or remove that file.
+
+The profile targets a fresh fast wireless AA auto-start in RAM with USB
+Wi-Fi, PCB 12, vbtd-63, and CV or CV1 identity. An available vehicle code
+must match 0x1d. The early stability sample still controls RAM copy timing.
+Manual starts, repeat plugs, CarPlay auto-start and USB-only fallback
+continue with standard scheduling.
+
+The existing wireless startup, first-use notice checks, support checks,
+unplug handler and first-connection services stay early. Live battery
+decoding runs early when requested and supported. Recording waits.
+Settings pages, the runner and USB polling, navigation mute, optional
+sound, full diagnostics and the remaining work follow the connection.
+The Settings tile may require reopening Settings after connection.
+
+Look for `EV6 AA-first release=connected` in session.log. This requires
+an established AA TCP connection and live receiver. It does not measure
+the first visible frame. The other release reasons are timeout (45 s
+from dispatch), receiver_exit, stopped and clock_unavailable. Phone
+discovery can continue after timeout. Removal during the wait cancels
+the deferred jobs for that session. CAN recordings and full system
+captures do not include the wait. USB and AA timing remain available
+with SYSLOG_CAPTURE enabled.

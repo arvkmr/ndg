@@ -6,7 +6,7 @@ on head-unit software **`260128`**.
 
 ![The NDG hub: Battery page](tooling/docs/img/battery.png)
 
-- **Nothing proprietary in this repository.** No head-unit firmware, vendor applications or vendor QML. Where NDG
+- **No head-unit firmware, vendor applications or vendor QML.** The RT5572 adapter uses separately licensed radio firmware. Where NDG
   changes the car's own software, the repository holds only the code that makes the change on the car, at run time, plus the
   addresses and byte patterns it checks first.
 - **RAM-only.** Everything lives in the head unit's memory: tmpfs files, bind mounts over the read-only system, in-process
@@ -16,9 +16,9 @@ on head-unit software **`260128`**.
 
 ## Quick start
 
-**EV6 with an Archer T3U v1 (2357:012d)** — use this branch’s
+**EV6 with USB Wi-Fi** — use this branch’s
 [EV6 build and setup guide](tooling/ev6/README.md). The full build bundles
-the verified USB driver. The upstream release lacks this module.
+drivers for 11 USB IDs, including Archer T2U and T3U variants. The upstream release lacks this module.
 
 1. **Jailbreak first.** NDG needs a launcher that runs it from a USB stick: SINON (UNECE units such as the Inster),
    SCOURGE or usb2root (older non-UNECE units). See [launchers](#getting-ndg-started-launchers).
@@ -120,7 +120,7 @@ The Maps EV model sends the battery size read from the car's own battery-managem
 | `devdocs` | developer docs on the stick | – | 🔧 Debug | ✅ tested | ✅ tested | ✅ tested | documentation only |
 | `profile` | Vehicle-settings profile, applied on command (Profile page › Apply now; never automatically): Driver Attention Warning, Speed-limit warning, each Leave/Off/On. Shown only with Untested features on | 🧪 exploratory, not tried on any car; the static RE layout for Driver Attention Warning is contradicted by a capture | 🧪 Untested | 🟡 untested (opt-in) | 🟡 untested (opt-in) | 🟡 untested (opt-in) | exploratory, not tried on any car: reads the DAW setting off the bus (receive-only) + saves your profile. Turning DAW / speed-limit warning OFF needs a vendor USM write (new IDs 0x065/0x06B) that is GATED OFF pending maintainer approval + a vendor-toggle capture: the page saves the choice and logs what it would send, but nothing is sent to the vehicle on any car yet |
 | `carplay` | wireless CarPlay via the factory receiver and shared projection hotspot | 🧪 untested on a car (off by default; shown only with Untested features on) | 🧪 Untested | 🟢 expected | 🟢 expected | 🟢 expected | experimental; requires Wi-Fi and the validated vbtd-51 firmware fingerprint |
-| `usb-wifi` | EV6 wireless Android Auto with the TP-Link Archer T3U v1 | EV6 USB radio |  | 🟡 untested (opt-in) | 🟡 untested (opt-in) | 🟢 expected | Requires 2357:012d and the x86-64 4.1.27-abl kernel. Tested on EV6 EU 260128. |
+| `usb-wifi` | EV6 wireless Android Auto using a supported USB Wi-Fi adapter | EV6 USB radio |  | 🟡 untested (opt-in) | 🟡 untested (opt-in) | 🟢 expected | Requires x86-64 4.1.27-abl. T3U v1 tested on EV6 EU 260128, other USB profiles bench only. |
 <!-- SUPPORT_TABLE:END -->
 
 The table is generated from `tooling/modules/MODULES.conf` (`python3 tooling/builds/ndgbuild.py support-table`); the
@@ -304,7 +304,7 @@ python3 tooling/builds/ndgbuild.py zips dist         # NDG-<ver>.zip, checked (s
 - dropbear (MIT), BusyBox (GPL-2.0) and tcpdump/libpcap (BSD) are built from their upstream release tarballs
   (`third_party/`); dropbear gets one documented patch. Releases include the BusyBox source.
 - `.github/workflows/build.yml` builds on pushes to `ev6/usb-wifi-startup`, `main` and `develop` and attaches an `ndg-stick` download to each successful
-  run. Tagged releases also publish the versioned zip, BusyBox source and [T3U source bundle](third_party/88x2bu/README.md).
+  run. Tagged releases also publish the versioned zip, BusyBox source and [USB Wi-Fi source bundle](third_party/usb-wifi/README.md).
 - Host tests (`tooling/modules/*/test*.sh`) replay a CAN capture from a real car, which is not published.
 - This repository is the working folder itself; `.gitignore` keeps private data and local build outputs out, and
   `tooling/public/check_public.py` (also the pre-commit hook: `tooling/public/install-hooks.sh`) refuses a commit that

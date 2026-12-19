@@ -1,1 +1,4 @@
 tooling/builds/git-version.txt export-subst
+tooling/modules/usb-wifi/etc/* text eol=lf
+tooling/modules/usb-wifi/drivers/*.ko binary
+tooling/modules/usb-wifi/firmware/*.bin binary

@@ -8,6 +8,7 @@ Item {
     property string detail: ""
     property var labels: ({
         absent: "No supported adapter found",
+        detected: "USB adapter detected",
         bound: "USB driver bound",
         failed: "Radio check failed"
     })
@@ -23,7 +24,7 @@ Item {
         })
     }
     NdgCard {
-        width: card.width; height: card.height; title: "USB Wi-Fi"; note: "Archer T3U v1"
+        width: card.width; height: card.height; title: "USB Wi-Fi"; note: "Automatic selection"
         help: "The drive carries the software. The adapter supplies the radio. A Wi-Fi link alone does not establish Android Auto."
         Text { width: parent.width; elide: Text.ElideRight; font.family: "HKMC_FONT_B"; font.pixelSize: 24
             color: card.phase === "bound" ? "#5BD17A" : "#E8BD72"

@@ -15,9 +15,10 @@ import hashlib, os, re, shutil, subprocess, sys
 
 ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or "."
 PRIV = os.path.join(ROOT, "tooling", "private", "ndg-private.conf")
-# Only the reproducible T3U module from third_party/88x2bu is shipped prebuilt.
-T3U = "tooling/modules/usb-wifi/drivers/88x2bu.ko"
-T3U_SHA256 = "659d31b13b6484b4a50255d5eddbffa9f2ecf546abcc35e0550b76e76ffe44cb"
+# Only these exact USB Wi-Fi files may be distributed prebuilt. The pinned
+# manifest also covers the USB ID table. It cannot grant exceptions elsewhere.
+WIFI = "tooling/modules/usb-wifi/"
+WIFI_MANIFEST = "b7b52d8355b7b22b32a2a8e2d19f0102b1c4828a34228c03f1702a04cfdcee45"
 OK_BIN = (".png", ".jpg", ".jpeg", ".gif", ".ogg")
 # personal / unannounced / identifying strings that must never be published (case-sensitive)
 FORBIDDEN = ["TARA", "CAMI", "Tóg Amach", "blackdragon", "cohaolain", "@gmail", "InsterNet", "Dublin", "Northwood",
@@ -79,18 +80,24 @@ def main():
     staged = "--staged" in sys.argv
     priv = private_values()
     bad, imgs = [], []
+    manifest = open(os.path.join(ROOT, WIFI, "etc/SHA256SUMS"), "rb").read()
+    if hashlib.sha256(manifest).hexdigest() != WIFI_MANIFEST:
+        print("  FAIL unexpected USB Wi-Fi manifest")
+        return 1
+    wifi = {WIFI + name: digest for digest, name in
+            (line.split() for line in manifest.decode("ascii").splitlines())}
     fl = files(staged)
     for rel in fl:
         p = os.path.join(ROOT, rel)
         b = open(p, "rb").read()
-        if len(b) > 5 * 1024 * 1024:
-            bad.append("too big (%d MB): %s" % (len(b) >> 20, rel))
-        if rel == T3U:
-            if hashlib.sha256(b).hexdigest() != T3U_SHA256:
-                bad.append("unexpected T3U driver digest: " + rel)
+        if rel in wifi:
+            if hashlib.sha256(b).hexdigest() != wifi[rel]:
+                bad.append("unexpected USB Wi-Fi digest: " + rel)
             if any(v.encode() in b for v in priv):
                 bad.append("PRIVATE value in " + rel)
             continue
+        if len(b) > 5 * 1024 * 1024:
+            bad.append("too big (%d MB): %s" % (len(b) >> 20, rel))
         if b[:4] == b"\x7fELF" or b[:2] == b"PK" or b[:4] == b"\x1f\x8b\x08\x00":
             bad.append("binary/archive: " + rel); continue
         if b"\0" in b[:8192]:

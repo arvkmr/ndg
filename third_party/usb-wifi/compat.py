@@ -1,4 +1,4 @@
-"""Prepare a locally rebuilt T3U module for the EV6 kernel loader."""
+"""Prepare a locally rebuilt USB Wi-Fi module for the EV6 kernel loader."""
 import hashlib
 from pathlib import Path
 import struct
@@ -54,7 +54,10 @@ def compat(data):
 if __name__ == "__main__":
     src, dest = map(Path, sys.argv[1:])
     data, count = compat(src.read_bytes())
-    if layout(data) != (504, [304, 488]):
+    # Library modules have no module_init or module_exit callback.
+    libraries = {"crc-ccitt", "rt2x00lib", "rt2x00usb", "rt2800lib"}
+    offsets = [] if src.name.split(".")[0] in libraries else [304, 488]
+    if layout(data) != (504, offsets):
         raise ValueError("Unexpected module layout")
     dest.write_bytes(data)
     print(f"{count} PLT32 branches converted, SHA-256 {hashlib.sha256(data).hexdigest()}")

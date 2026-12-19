@@ -2,10 +2,34 @@
 
 ## Build a stick from this branch
 
-Use the **ndg** build from `ev6/usb-wifi-startup` for the **TP-Link Archer T3U v1**
-(USB **2357:012d**). This branch includes the prebuilt driver, USB profile,
-status card, EV6 startup changes and Bluetooth variant support. No earlier
-EV6 package, local lab folders or manual patches are needed.
+Use the **ndg** build from this fork’s `main`. It includes the drivers,
+USB profiles, status card and EV6 startup changes. No earlier EV6 package,
+local lab folders or manual patches are needed.
+
+## Supported USB IDs
+
+Connect one adapter. NDG selects by the USB vendor and product ID, which
+can vary between revisions sold under the same name.
+
+| Adapter | USB ID | Driver module |
+|---|---|---|
+| Archer T2U Nano | `2357:011e` | `8821au` |
+| Archer T2U (Realtek) | `2357:011f` | `8821au` |
+| Archer T2U Plus | `2357:0120` | `8821au` |
+| Archer T3U v1 | `2357:012d` | `88x2bu` |
+| Archer T3U Nano | `2357:012e` | `88x2bu` |
+| Archer T3U Plus v1 | `2357:0138` | `88x2bu` |
+| Archer T4U v3 | `2357:0115` | `88x2bu` |
+| Archer TX10UB Nano | `3625:010b` | `8851bu` |
+| Realtek RTL8831BU / RTL8851BU | `0bda:b831`, `0bda:b851` | `8851bu` |
+| Ralink RT5572 | `148f:5572` | `rt2800usb` |
+
+Only the T3U v1 has been verified on the reference car. The other IDs
+match the module USB aliases and have simulated selection tests. Actual
+5 GHz AP capability and Bluetooth coexistence still need hardware tests.
+The Realtek BU profiles require the Wi-Fi interface `ff/ff/ff` on binding.
+
+## Setup
 
 Download the **ndg-stick** artifact from a successful build of this branch,
 or build from the repository root on x86-64 Linux with Docker, Git, GCC,
@@ -14,7 +38,7 @@ libc development headers, BusyBox and Python 3.
 ```sh
 sh third_party/build-all.sh
 python3 -I tooling/builds/ndgbuild.py assemble ndg out/ndg
-sh tooling/ev6/test_t3u.sh out/ndg
+sh tooling/ev6/test_usb_wifi.sh out/ndg
 ```
 
 1. Use a compatible Gen5W head unit already set up to launch NDG. The reference
@@ -22,21 +46,24 @@ sh tooling/ev6/test_t3u.sh out/ndg
    `cfg80211`. Matching the adapter alone does not establish compatibility.
 2. Copy the contents of the artifact or `out/ndg/` to the FAT32 drive root
    with `payload.sh` at the top level. Keep the existing launcher. Use a
-   powered hub for the drive and T3U together.
+   powered hub for the drive and adapter together.
 3. Pair the phone with the factory Bluetooth system and enable phone Wi-Fi.
    For an existing stick check `AA_WIRELESS_AUTO=1` and `PROJ_AP_CH=36` in
    `ndg-settings.conf`. A `CHANNEL` in `ndg-projection.conf` overrides that
    setting. Set `COUNTRY` there to your two-letter country code (default PT)
    and select a locally permitted channel.
 4. Test while parked. The driver loads when the hotspot starts and `wlan0`
-   is absent. Check the Android Auto page or look for
+   is absent. With auto-start enabled, the RAM runner can also start
+   wireless Android Auto if the adapter arrives after the drive. With
+   auto-start disabled, tap **Start** after inserting the adapter. Stop
+   an existing session before switching adapters. Check the Android Auto
+   page or look for a binding like
    `reason=bound id=2357:012d driver=rtl88x2bu` in
    `logs/<session>/ev6-radio.log`. This confirms the radio binding.
    Check the phone connection separately.
 
-The [driver recipe](../../third_party/88x2bu/README.md) records the source,
-license and checksum. Other dongle revisions and the Ceed build are outside
-this profile. The `.patch` files here are historical deltas for older
+The [driver recipe](../../third_party/usb-wifi/README.md) records the source,
+licenses and checksums. The Ceed build excludes USB Wi-Fi. The `.patch` files here are historical deltas for older
 v2026.12.18 EV6 packages. Do not apply them to branch builds.
 
 ## Startup behavior
@@ -57,7 +84,7 @@ From this repository, with the EV6 package path in `$EV6`, run
 ```sh
 sh tooling/tests/aa_startup.sh "$EV6/modules"
 sh tooling/ev6/test_startup.sh "$EV6/modules"
-sh tooling/ev6/test_t3u.sh "$EV6"
+sh tooling/ev6/test_usb_wifi.sh "$EV6"
 python3 -B tooling/ev6/test_timing.py
 python3 -B tooling/ev6/aa_starts.py "$EV6/logs"
 ```

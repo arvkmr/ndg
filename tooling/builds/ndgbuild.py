@@ -362,14 +362,20 @@ def assemble(bid, dest, quiet=False):
         if not re.search(r'^IP=10\.10\.0\.1; W0=wlan0$', open(os.path.join(dest, "modules/android-auto/wireless.sh")).read(), re.M):
             fail.append("wireless AA script lost its IP/W0 line")
     if "usb-wifi" in incs:
-        driver = "modules/usb-wifi/drivers/88x2bu.ko"
-        loader = "modules/usb-wifi/_car_load.sh"
-        if driver not in written or loader not in written:
-            fail.append("missing T3U driver or loader")
+        base = "modules/usb-wifi/"
+        manifest, loader = base + "etc/SHA256SUMS", base + "_car_load.sh"
+        if manifest not in written or loader not in written:
+            fail.append("missing USB Wi-Fi manifest or loader")
         else:
-            h = hashlib.sha256(open(os.path.join(dest, driver), "rb").read()).hexdigest()
-            if h not in open(os.path.join(dest, loader)).read():
-                fail.append("T3U driver SHA-256 differs from _car_load.sh")
+            data = open(os.path.join(dest, manifest), "rb").read()
+            if hashlib.sha256(data).hexdigest() not in open(os.path.join(dest, loader)).read():
+                fail.append("USB Wi-Fi manifest differs from _car_load.sh")
+            else:
+                for line in data.decode("ascii").splitlines():
+                    digest, name = line.split()
+                    rel = base + name
+                    if rel not in written or hashlib.sha256(open(os.path.join(dest, rel), "rb").read()).hexdigest() != digest:
+                        fail.append("missing or incorrect USB Wi-Fi file: " + rel)
     if "can-rx" in incs:
         r = subprocess.run([os.path.join(T, "bin/ndg_canrx"), "--dump-db"], capture_output=True)
         if not r.stdout[:40].count(b"NCANDS"):
@@ -408,11 +414,11 @@ def assemble(bid, dest, quiet=False):
             if rel in ("ndg-settings.conf", "ndg-private.conf", ".ndg_aa_psk"):
                 continue
             # : the real stick also carries the multi-GB SINON/firmware update files (S5W_*.zip/.enc) in its root;
-            # reading them made deploy-to-stick OOM-kill (rc 137). NDG ships nothing near this size (largest binary ~4.5 MB).
+            # reading them made deploy-to-stick OOM-kill (rc 137). NDG ships nothing near this size (largest binary ~6.5 MB).
             if os.path.getsize(os.path.join(root, f)) > 32 * 1024 * 1024:
                 continue
             data = open(os.path.join(root, f), "rb").read()
-            isbin = rel.startswith("bin" + os.sep) or rel.endswith(".ko")
+            isbin = rel.startswith("bin" + os.sep) or rel.endswith((".ko", ".bin"))
             if not isbin and f not in docs:      # developer docs (full only) may describe other/retired modules
                 txt = data.decode("utf-8", "replace")
                 for s, mn in forb.items():

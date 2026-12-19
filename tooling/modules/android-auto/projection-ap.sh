@@ -84,18 +84,25 @@ client_guard(){ command -v systemctl >/dev/null 2>&1 || return 0
   tmo 10 systemctl stop wifi-connect.service >/dev/null 2>&1; echo "ap: stopped wifi-connect.service (a home-Wi-Fi client would take wlan0 back)"; }
 start_ap(){
   ssid=$1; psk=$2; ch=$3; bb=$4; hidden=${5:-0}; freq=$((5000 + ch * 5))
-  if [ ! -d "/sys/class/net/$WLAN" ]; then
-    # >>> mod:usb-wifi
-    _uw="${0%/*}/../usb-wifi"
-    if ( . "$_uw/_car_load.sh" && usb_wifi_present "$_uw" ); then
+  # >>> mod:usb-wifi
+  # Recheck USB-backed wlan0 after a replug. Leave native Wi-Fi alone.
+  _uw="${0%/*}/../usb-wifi"
+  _usb_net=0
+  [ -r "/sys/class/net/$WLAN/device/../idVendor" ] && _usb_net=1
+  if [ "$_usb_net" = 1 ] || [ ! -d "/sys/class/net/$WLAN" ]; then
+    ( . "$_uw/_car_load.sh" && usb_wifi_present "$_uw" )
+    _match=$?
+    if [ "$_match" = 0 ]; then
       ( . "$_uw/_car_load.sh" && usb_wifi_load "$_uw" "$(ap_country)" ) || { echo "USB Wi-Fi driver load failed"; return 1; }
-    else
-    # <<< mod:usb-wifi
-      grep -qi bcmdhd /proc/modules 2>/dev/null || modprobe bcmdhd 2>/dev/null
-      n=0; while [ ! -d "/sys/class/net/$WLAN" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done
-    # >>> mod:usb-wifi
+    elif [ "$_match" = 2 ] || [ "$_usb_net" = 1 ]; then
+      echo "USB Wi-Fi requires one supported radio"
+      return 1
     fi
-    # <<< mod:usb-wifi
+  fi
+  # <<< mod:usb-wifi
+  if [ ! -d "/sys/class/net/$WLAN" ]; then
+    grep -qi bcmdhd /proc/modules 2>/dev/null || modprobe bcmdhd 2>/dev/null
+    n=0; while [ ! -d "/sys/class/net/$WLAN" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done
   fi
   [ -d "/sys/class/net/$WLAN" ] || { echo "no wlan0 device"; return 1; }
   if grep -qi bcmdhd /proc/modules 2>/dev/null && command -v wl >/dev/null 2>&1; then
@@ -111,7 +118,15 @@ start_ap(){
   _n=0; while [ -n "$(pidof wpa_supplicant 2>/dev/null)" ] && [ "$_n" -lt 8 ]; do sleep 0.25; _n=$((_n+1)); done
   ip link set "$WLAN" down 2>/dev/null
   iw dev "$WLAN" set type __ap 2>/dev/null || { echo "iw could not set wlan0 to AP mode"; return 1; }
-  ip link set "$WLAN" up 2>/dev/null
+  # >>> mod:usb-wifi
+  if [ "$(readlink -f "/sys/class/net/$WLAN/device/driver")" = /sys/bus/usb/drivers/rt2800usb ]; then
+    ( . "$_uw/_car_load.sh" && usb_wifi_ralink_up "$_uw" ) || { echo "Ralink firmware startup failed"; return 1; }
+  else
+  # <<< mod:usb-wifi
+    ip link set "$WLAN" up 2>/dev/null || { echo "could not bring up $WLAN"; return 1; }
+  # >>> mod:usb-wifi
+  fi
+  # <<< mod:usb-wifi
   ip addr flush dev "$WLAN" 2>/dev/null
   ip addr add "$IP/24" dev "$WLAN" 2>/dev/null || { echo "could not assign $IP to wlan0"; return 1; }
   mkdir -p "$ROOT/ctrl" "$ROOT/owners"

@@ -1,4 +1,4 @@
-# NDG repository = this working folder. Keep private data and build products out except the pinned GPL T3U driver (checked by
+# NDG repository = this working folder. Keep private data and build products out except pinned USB Wi-Fi files (checked by
 # tooling/public/check_public.py, which also runs as the pre-commit hook: tooling/public/install-hooks.sh).
 
 # --- private / personal ---

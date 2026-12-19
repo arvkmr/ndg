@@ -57,7 +57,7 @@ the output, or if any value from `tooling/private/ndg-private.conf` does.
 | `devdocs` | developer docs on the stick | ✓ | – | – | – | – | – |
 | `profile` | Vehicle-settings profile, applied on command (Profile page › Apply now; never automatically): Driver Attention Warning, Speed-limit warning, each Leave/Off/On. Shown only with Untested features on | ✓ | – | core, hub | - (on command only: Profile page › Apply now; logs intended changes, sends nothing while gated) | `PROFILE_DAW`=0 · 0,1,2<br>`PROFILE_SLW`=0 · 0,1,2 | Drive › Profile |
 | `carplay` | wireless CarPlay via the factory receiver and shared projection hotspot | ✓ | – | core, android-auto | CP_WIRELESS_AUTO=1: start the CarPlay iAP2 worker at plug | `CP_WIRELESS_AUTO`=0 · 0,1<br>`CP_AUDIO_SHIM`=1 · 0,1<br>`CP_CLUSTER_TBT`=0 · 0,1 | Phone › CarPlay |
-| `usb-wifi` | EV6 wireless Android Auto with the TP-Link Archer T3U v1 | ✓ | – | core, hub, android-auto | load the T3U driver when projection requests a hotspot and wlan0 is absent | – | card NdgUsbWifi in aa |
+| `usb-wifi` | EV6 wireless Android Auto using a supported USB Wi-Fi adapter | ✓ | – | core, hub, android-auto | select the USB driver by vendor and product ID when projection requests a hotspot | – | card NdgUsbWifi in aa |
 <!-- TABLE:END -->
 
 Notes on the table:

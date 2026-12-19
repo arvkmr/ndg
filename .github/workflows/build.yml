@@ -1,6 +1,6 @@
 # Builds NDG userspace from source, assembles the stick build and checks it. On a tag (v*) that is on main, publishes a
-# release with the zip + GPL sources for BusyBox and the T3U; the release text is that tag's section of CHANGELOG.md
-# ("## vYYYY.MM.DD ..."). No firmware file is downloaded or needed at any step.
+# release with the zip + GPL sources for BusyBox and USB Wi-Fi; the release text is that tag's section of CHANGELOG.md
+# ("## vYYYY.MM.DD ..."). No head-unit firmware file is downloaded or needed at any step.
 # (The CANService / N Sound host tests replay a real CAN capture from the car, which is not published: run them locally.)
 name: build
 on:
@@ -25,7 +25,7 @@ jobs:
       - name: Assemble + check the build (syntax, QML lint, module traces, personal data)
         run: |
           for b in $(python3 -I tooling/builds/ndgbuild.py list); do python3 -I tooling/builds/ndgbuild.py assemble $b "out/$b"; done
-          sh tooling/ev6/test_t3u.sh out/ndg
+          sh tooling/ev6/test_usb_wifi.sh out/ndg
           sh tooling/ev6/test_aa_first.sh out/ndg
           test ! -e out/cd/modules/usb-wifi
           python3 -I tooling/builds/ndgbuild.py zips dist
@@ -36,12 +36,12 @@ jobs:
         run: sh third_party/fetch_busybox.sh gpl-source
       - name: Bundle the driver source and build recipe separately
         run: |
-          cp -R third_party/88x2bu t3u-source
-          cp tooling/licenses/GPL-2.0.txt t3u-source/
-          sh third_party/88x2bu/fetch.sh t3u-source/input
-          tar -czf t3u-source.tar.gz t3u-source
+          cp -R third_party/usb-wifi usb-wifi-source
+          cp tooling/licenses/GPL-2.0.txt usb-wifi-source/
+          sh third_party/usb-wifi/fetch.sh usb-wifi-source/input
+          tar -czf usb-wifi-source.tar.gz usb-wifi-source
       - uses: actions/upload-artifact@v4
-        with: { name: t3u-gpl-source, path: t3u-source.tar.gz }
+        with: { name: usb-wifi-gpl-source, path: usb-wifi-source.tar.gz }
       # GitHub zips every artifact itself: upload the assembled stick folder (out/ndg), not our zip, so the download is ONE zip
       # whose contents go straight onto the stick. Releases still attach dist/*.zip.
       - uses: actions/upload-artifact@v4
@@ -63,4 +63,4 @@ jobs:
           files: |
             dist/*
             gpl-source/*
-            t3u-source.tar.gz
+            usb-wifi-source.tar.gz

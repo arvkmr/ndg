@@ -9,29 +9,25 @@ fail() { echo "error=publish_failed"; exit 1; }
 # Only report known IDs. Ignore hubs, unrelated USB devices, names and serials.
 usb_snapshot() {
     profiles=$2
-    usb=none
+    select_radio "$1" "$profiles" || :
     registered=no
-    [ -d "$1/bus/usb/drivers/rtl88x2bu" ] && registered=yes
-    [ -d "$1/bus/usb/devices" ] || usb=unavailable
-    for device in "$1"/bus/usb/devices/*; do
-        [ -r "$device/idVendor" ] && [ -r "$device/idProduct" ] || continue
-        read -r vendor < "$device/idVendor" && read -r product < "$device/idProduct" || continue
-        case "$vendor:$product" in
-            2357:012d) usb=2357:012d; break ;;
-            2357:*|0bda:*|3625:*|148f:*) usb=other_candidate ;;
-        esac
-    done
+    if [ -n "$_uw_driver" ] && [ -d "$1/bus/usb/drivers/$_uw_driver" ]; then registered=yes; fi
     net="$1/class/net/wlan0"
     link=missing
     if [ -d "$net" ]; then
         read -r link < "$net/operstate" || link=unknown
         case "$link" in up|down|dormant|lowerlayerdown|testing|notpresent) ;; *) link=unknown ;; esac
     fi
-    printf 'usb=%s rtl88x2bu_registered=%s wlan0=%s ' "$usb" "$registered" "$link"
+    printf 'usb=%s module=%s registered=%s wlan0=%s ' "$_uw_id" "${_uw_module:-none}" "$registered" "$link"
 
     if [ ! -s "$profiles" ]; then
         printf 'reason=profiles_missing '
         publish failed "USB Wi-Fi profile table missing."
+        return 1
+    fi
+    if [ "$_uw_id" = multiple ]; then
+        printf 'reason=multiple '
+        publish failed "Connect only one supported USB Wi-Fi adapter."
         return 1
     fi
     if identity=$(identify_radio "$1" "$profiles"); then
@@ -56,6 +52,10 @@ usb_snapshot() {
         fi
     fi
     printf 'reason=%s ' "$reason"
-    publish absent "No supported USB driver binding on wlan0."
+    if [ "$_uw_id" != none ]; then
+        publish detected "$_uw_id uses $_uw_module. Waiting for wlan0."
+    else
+        publish absent "No supported USB driver binding on wlan0."
+    fi
 }
 usb_snapshot /sys "$RADIO/etc/usb-wifi" 2>/dev/null

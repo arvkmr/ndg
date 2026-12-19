@@ -76,6 +76,34 @@ ev6_record() {
     fi
 }
 
+# Defer to the normal AP startup path when the dongle arrives after the
+# drive. Attempt once per insertion, never restart an active or stopped AA.
+ev6_hotplug() {
+    case "${EV6_AUTO:-}" in blocked_hardware|launched) ;; *) return 0;; esac
+    case "$ev6_snapshot" in
+        "usb=none "*|"usb=multiple "*) ev6_seen=none; return 0 ;;
+        usb=????:????" "*) ev6_usb=${ev6_snapshot%% *} ;;
+        *) return 0 ;;
+    esac
+    [ "${ev6_seen:-}" != "$ev6_usb" ] || return 0
+    ev6_old=${ev6_seen:-}
+    ev6_seen=$ev6_usb
+    # The payload already dispatched the receiver for an initially present radio.
+    [ -n "$ev6_old" ] || [ "$EV6_AUTO" = blocked_hardware ] || return 0
+    [ ! -f "$2/.ndg_aa_stop" ] && [ ! -f "$2/.ndg_carplay.pid" ] || return 0
+    [ "$(sed -n 's/^AA_WIRELESS_AUTO=//p' "$2/.ndg_settings.conf" | head -n 1)" = 1 ] || return 0
+    if [ "$EV6_AUTO" = launched ]; then
+        grep -Eq '^PCB=(11|12)$' "$2/.ndg_car.conf" || return 0
+    fi
+    (
+        . "$1/_car_load.sh" && usb_wifi_present "$1" || exit 0
+        . "$1/../android-auto/_aa_state.sh" || exit 0
+        if aa_owner_pid >/dev/null || aa_aoa_present; then exit 0; fi
+        [ ! -f "$2/.ndg_nousb" ] && [ ! -f "$2/.ndg_aa_stop" ] || exit 0
+        AA_IF_RUNNING=keep PJ_WAIT=86400 AA_WAIT_APP=180 sh "$1/../android-auto/wireless-start.sh"
+    ) </dev/null >/dev/null 2>&1 &
+}
+
 ev6_poll() {
     ev6_stick=present
     if [ -f "$2/.ndg_nousb" ] || [ "$NOUSB" = 1 ]; then
@@ -88,6 +116,7 @@ ev6_poll() {
     else
         ev6_snapshot=error=observer_missing ev6_rc=127
     fi
+    if [ "$ev6_stick" = present ]; then ev6_hotplug "$1" "$2"; fi
     read -r ev6_up _ < "$3/uptime" || ev6_up=0
     ev6_record "$ev6_up" "stick=$ev6_stick auto=${EV6_AUTO:-unknown} rc=$ev6_rc ${ev6_snapshot:-error=no_snapshot} $(ev6_aa "$2" 2>/dev/null)"
 }

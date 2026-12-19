@@ -76,3 +76,8 @@ bound_radio "$sys" 2357:012d rtl88x2bu
 if bound_radio "$sys" 2357:012e rtl88x2bu; then exit 1; fi
 if bound_radio "$sys" 2357:012d rtl8851bu; then exit 1; fi
 echo "ok USB radio identity"
+printf '0000:0000 other unused\n2357:012d 88x2bu rtl88x2bu\n' > "$tmp/profiles"
+[ "$(identify_radio "$sys" "$tmp/profiles")" = "2357:012d rtl88x2bu" ]
+echo 00 > "$dev/bInterfaceProtocol"
+if identify_radio "$sys" "$tmp/profiles"; then exit 1; fi
+echo "ok radio observer rejects incorrect interface"

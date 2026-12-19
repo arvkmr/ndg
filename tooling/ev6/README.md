@@ -66,3 +66,20 @@ existing boot guard remains in effect. This package makes no change to the
 vehicle's boot files or USB bootstrap. The [SBRIGATI project](https://github.com/LocalPaperAI/SBRIGATI)
 describes VM experiments that change installed head-unit files. Those
 changes are outside this RAM-only deployment.
+
+## Parallel RAM staging and phase measurements
+
+The third patch is `parallel-startup.patch`. Apply once after
+`usb-startup.patch` to an EV6 package. The prepared card includes it.
+Only a fresh fast automatic start with a valid plug sample and no competing
+CarPlay auto-start is eligible for the early copy. Previous RAM directories
+and active sessions use the existing teardown order. A copy failure keeps
+the USB fallback. The stock readiness checks are unchanged.
+
+Run `sh tooling/tests/parallel_startup.sh "$EV6"` against the extracted
+package. Use `python3 -B tooling/ev6/aa_phases.py` to inspect the last
+automatic start on the SD card. The phase intervals run concurrently with
+some background tasks. The CPU counters in the wireless log are system-wide,
+so high CPU use or I/O wait is a clue, not attribution to a process.
+The three companion modules can share the five-second log flush while it is
+alive. Removing the card during startup can lose recent log lines.

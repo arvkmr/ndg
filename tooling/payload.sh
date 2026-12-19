@@ -1,7 +1,7 @@
 #!/bin/sh
 # NDG plug-in session (payload.sh): run by SINON from the USB stick at start-up / plug-in.
 # NON-PERSISTENT: everything is /tmp, RAM, bind mounts or the USB stick. Nothing in /rw_data; nothing survives a reboot.
-# The USB stick is the KILL-SWITCH: unplug it and the watchdog tears everything down.
+# Removing the stick does not stop the RAM runtime. See the unplug watcher below.
 # MODULAR (tooling/modules/MODULES.conf): every module-specific part sits between "# >>> mod:NAME" and "# <<< mod:NAME";
 # tooling/builds/ndgbuild.py deletes the blocks of modules a build does not include, so a build carries only its own code.
 # Order = deadline first: startup notice -> hub bind -> car identity -> CAN decoder -> Android Auto arming -> runner.
@@ -209,6 +209,9 @@ fi
 # credentials are never copied. LOG_RAW=1 (Developer tools) keeps raw identifiers for the owner's own debugging.
 . "$CODE/modules/_privacy.sh"; ndg_priv_init "$HERE"
 echo "privacy: $(ndg_raw && echo "LOG_RAW=1 - identifiers kept RAW in this plug's logs (do not share them)" || echo "identifiers scrubbed while logging (LOG_RAW=0)")" >>"$L"
+if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then
+  stamp "EV6 passive USB observer requested, kernel=$(uname -r) AA_WIRELESS_AUTO=$(setv AA_WIRELESS_AUTO) PROJ_AP_CH=$(setv PROJ_AP_CH) SYSLOG_CAPTURE=$(setv SYSLOG_CAPTURE)"
+fi
 # DEVELOPER TOOLS (one build): modules marked `debug = 1` in MODULES.conf ship in the build but stay hidden in the
 # hub and skip their plug-time actions unless DEBUG_TOOLS=1 (NDG Settings › Developer tools).
 DBG=$(setv DEBUG_TOOLS); DBG=${DBG:-0}; dbg(){ [ "$DBG" = 1 ]; }
@@ -256,9 +259,10 @@ start_copy(){
   [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_NO_RT:-0}" != 1 ] && [ -f "$HERE/payload.sh" ] || return 0
   ( prepare_runtime ) </dev/null >/dev/null 2>&1 & RTCP=$!
 }
-if [ -n "${NDG_PLUG_SAMPLE:-}" ] && [ ! -e "$RT" ] && [ ! -e "$RT.new" ] &&
+if [ ! -e "$RT" ] && [ ! -e "$RT.new" ] &&
    [ ! -e /tmp/.ndg_aa76.pid ] && ! killp_needed && [ "$(setv CP_WIRELESS_AUTO)" != 1 ]; then
-  start_copy
+  if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then export NDG_EV6_FRESH=$$; fi
+  if [ -n "${NDG_PLUG_SAMPLE:-}" ]; then start_copy; fi
 fi
 
 # ============================================================ 0. STARTUP NOTICE (deadline: before the notice is first drawn) - FIRST
@@ -353,10 +357,18 @@ if [ "$_d" -ge 100 ] && [ "$_d" -le 400 ] && [ "$_d" != 240 ]; then echo "$_d" >
 AAEARLY=0
 _AA_LIGHT=0
 CP_EARLY=0
+EV6_AUTO=disabled
+if [ "$SUBRUN" != 1 ] && [ "$(setv AA_WIRELESS_AUTO)" = 1 ]; then EV6_AUTO=not_started; fi
 if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WIRELESS_AUTO)" = 1 ]; }; then
   _pcb0=$(tr -cd '0-9' < /sys/module/micom/parameters/pcb_version 2>/dev/null | head -c 4)
   _vbtd0=$(basename "$(readlink -f /tmp/vbtd 2>/dev/null)" 2>/dev/null)
-  case "$_pcb0:$_vbtd0" in 11:*|12:*|*:vbtd-63) echo "wireless projection auto-start ignored: Bluetooth-only head unit ($_pcb0 $_vbtd0)" >>"$L";;
+  _uw_early=0
+  # >>> mod:usb-wifi
+  ( . "$CODE/modules/usb-wifi/_car_load.sh" && usb_wifi_present "$CODE/modules/usb-wifi" ) && _uw_early=1
+  # <<< mod:usb-wifi
+  case "$_pcb0:$_vbtd0:$_uw_early" in 11:*:0|12:*:0|*:vbtd-63:0)
+      [ "$EV6_AUTO" = not_started ] && EV6_AUTO=blocked_hardware
+      echo "wireless projection auto-start ignored: Bluetooth-only head unit ($_pcb0 $_vbtd0, no USB Wi-Fi)" >>"$L";;
     *)
       _pf="$HERE/.ndg_aa_psk"; _psk=$(tr -cd 'A-Za-z0-9' 2>/dev/null < "$_pf" | head -c 32)
       if [ ${#_psk} -lt 12 ]; then _psk=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16); [ ${#_psk} -ge 12 ] && printf '%s\n' "$_psk" >"$_pf"; fi
@@ -368,7 +380,10 @@ if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WI
         _trace=0
         if [ "$_AA_LIGHT" = 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ]; then _trace=1; fi
         ( NDG_AA_TRACE="$_trace" NDG_AA_LIGHT_LOGS="$_AA_LIGHT" AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+        _ev6_receiver=$!
+        EV6_AUTO=launched
         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
+        _ev6_launch=${_ndg_up%%.*}
       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi
       ;;
   esac
@@ -381,6 +396,19 @@ if [ "$SUBRUN" != 1 ] && [ "$(setv CP_WIRELESS_AUTO)" = 1 ]; then
   else echo "CP_WIRELESS_AUTO=1 ignored: CarPlay module is not in this build" >>"$L"; fi
 fi
 
+EV6_FIRST=0
+EV6_RELEASE=standard
+# >>> mod:usb-wifi
+if [ "$AAEARLY" = 1 ] && [ -r "$CODE/modules/android-auto/_aa_first.sh" ]; then
+  . "$CODE/modules/android-auto/_aa_first.sh"
+  ev6_requested && EV6_FIRST=1
+fi
+# <<< mod:usb-wifi
+start_capture(){
+  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
+  stamp "system log capture started (background, 5 min) -> system/"
+}
+EV6_CAPTURE=0
 # ============================================================ 0c. START-UP SYSTEM LOG CAPTURE (SYSLOG_CAPTURE=1; read-only)
 # After dispatching wireless startup so the first minutes of boot are covered (a vendor app restarted / crashed in the first ~60 s):
 # the vendor apps' process timeline every 2 s for 5 min + snapshots of dmesg, DLT, crash files, ps at plug / +60 s / +180 s
@@ -395,8 +423,7 @@ if [ "$SUBRUN" != 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ] && [ -f "$CODE/modules
       else if ($0 ~ /Attached SCSI removable disk/) print t, "removable-disk"
       else if ($0 ~ /FAT-fs \(sd[a-z][0-9]*\):/) print t, "fat-message"
     }' > "$OUT/usb-boot.log" ) </dev/null >/dev/null 2>&1 &
-  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
-  stamp "system log capture started (background, 5 min) -> system/"
+  if [ "$EV6_FIRST" = 1 ]; then EV6_CAPTURE=1; else start_capture; fi
 fi
 # ============================================================ 2. HUB (deadline: before Settings is first opened)
 # AppHomeScreen pages hub: ONE vendor file (Settings category grid) gets a small tile+Loader; the pages load from $HSD.
@@ -418,6 +445,8 @@ if [ "$HUB" = 1 ]; then
   sec "HUB (Settings tile + pages; re-entrant)" nosync
   [ -f "$MSTATE" ] && echo "previous hub still bound (earlier run / stick replug) -> tearing it down first" >>"$L"
   menu_down
+fi
+start_hub(){
   # Lives in AppHomeScreen so pages can bind the vendor's live models (AppPHEVModel etc.).
   # SAFETY: only a ~25-line tile+Loader block is added to the vendor file, before its root's closing brace;
   # pages load from $HSD via Loader (a broken page = Loader error, not a broken home screen). RAM-only bind.
@@ -459,7 +488,8 @@ if [ "$HUB" = 1 ]; then
     else echo "  WARN: compass bind failed" >>"$L"; fi
   else echo "  compass graph: skip (target/panel missing or already bound)" >>"$L"; fi
   else echo "  compass graph: off (developer tools off)" >>"$L"; fi
-fi
+}
+if [ "$HUB" = 1 ] && [ "$EV6_FIRST" != 1 ]; then start_hub; fi
 
 if [ "$SUBRUN" != 1 ]; then
 # ============================================================ 3. CAR IDENTITY + BUILD JSON
@@ -502,7 +532,13 @@ WIFI_HW=-1; _wsrc="no signal"
 if [ "$_wpci" = 1 ]; then WIFI_HW=1; _wsrc="PCI 14e4:43ef"
 else case "$_pcb" in 11|12) WIFI_HW=0; _wsrc="pcb_version $_pcb";; esac
   [ "$WIFI_HW" = -1 ] && [ -d /sys/class/net/wlan0 ] && { WIFI_HW=1; _wsrc="wlan0"; }
-  [ "$WIFI_HW" = -1 ] && case "$_vbtd$_hcd" in *vbtd-63*|*BCM2070*) WIFI_HW=0; _wsrc="BT-only chip ($_hcd, $_vbtd)";; *vbtd-51*|*BCM4349*) WIFI_HW=1; _wsrc="Wi-Fi/BT combo firmware ($_hcd) but no wlan0 yet";; esac; fi
+  [ "$WIFI_HW" = -1 ] && case "$_vbtd$_hcd" in *vbtd-63*|*BCM2070*) WIFI_HW=0; _wsrc="BT-only chip ($_hcd, $_vbtd)";; *vbtd-51*|*BCM4349*) WIFI_HW=1; _wsrc="Wi-Fi/BT combo firmware ($_hcd) but no wlan0 yet";; esac
+  # >>> mod:usb-wifi
+  if [ "$WIFI_HW" = 0 ] && ( . "$CODE/modules/usb-wifi/_car_load.sh" && usb_wifi_present "$CODE/modules/usb-wifi" ); then
+    WIFI_HW=1; _wsrc="USB Wi-Fi (pcb_version $_pcb)"
+  fi
+  # <<< mod:usb-wifi
+fi
 # JAILBREAK: SINON installs /etc/systemd/system/sinon.service + /app/share/sinon/sinon (its own installer); the
 # sinon-entry tweak (its row in Software information) only means something there. Our run_stuff.sh (SCOURGE) and the usb2root
 # launcher set NDG_LAUNCHER; else SINON if installed, else unknown.
@@ -518,6 +554,14 @@ echo "wi-fi: WIFI_HW=$WIFI_HW ($_wsrc) pcb_version=${_pcb:-?} bt=${_hcd:-?} vbtd
 sh "$CODE/modules/core/_support.sh" >>"$L" 2>&1
 _drop=""          # modules whose pages/cards the hub hides on this car (none now: see the support tiers)
 EVOK=$(sed -n 's/^EV_MODEL_OK=\([01]\)$/\1/p' /tmp/.ndg_car.conf 2>/dev/null | tail -n 1); EVOK=${EVOK:-0}
+# Hardware alone is not an EV6 identifier. Release a tentative hold on mismatch.
+if [ "$EV6_FIRST" = 1 ] && ! ev6_car "$_ct" "$_pvv"; then
+  EV6_FIRST=0
+  if [ "$EV6_CAPTURE" = 1 ]; then start_capture; fi
+  start_hub
+fi
+if [ "$EV6_FIRST" = 1 ]; then stamp "EV6 AA-first car identification complete"; fi
+start_build_info(){
 # /tmp/.ndg_build.json: the hub hides what this build/car does not have (format: tooling/modules/MODULES.conf header)
 _fj=""; for _f in $NDG_FEATURES; do case " $_drop " in *" $_f "*) continue;; esac; _fj="${_fj:+$_fj,}\"$_f\""; done
 _dj=""; for _f in $NDG_DEBUG_MODULES; do _dj="${_dj:+$_dj,}\"$_f\""; done
@@ -525,8 +569,11 @@ _uj=""; for _f in $NDG_UNTESTED_MODULES; do _uj="${_uj:+$_uj,}\"$_f\""; done
 printf '{"build":"%s","name":"%s","ver":"%s","built":"%s","debug":%s,"features":[%s],"dbgmods":[%s],"untmods":[%s],"car":"%s","inster":%s}\n' "$NDG_BUILD" "$NDG_NAME" "$NDG_VER" "$NDG_BUILT" "$NDG_DEBUG" "$_fj" "$_dj" "$_uj" "$_ct" "$INSTER" > /tmp/.ndg_build.json.tmp && mv -f /tmp/.ndg_build.json.tmp /tmp/.ndg_build.json
 stamp "car identity + build json written"
 [ -f "$CODE/modules/core/switch-build.sh" ] && sh "$CODE/modules/core/switch-build.sh" status >>"$L" 2>&1   # builds on this stick -> /tmp/.ndg_builds.json
+}
+[ "$EV6_FIRST" = 1 ] || start_build_info
 echo "$HERE/recordings" > /tmp/.ndg_rec_dir   # recordings/can|screen/<ts>/
 
+start_decoder(){
 # ============================================================ 4. CAN DECODER (receive-only; never transmits, never touches link state)
 # Same frames AppHomeScreen's QCANControllerListener reads. Listens on EVERY /sys/class/net/canN; decodes live values into
 # /tmp/.ndg_can.json (dash pages) + /tmp/.ndg_fast.json, and - CAN_RECORD=1 - records every frame of every bus to
@@ -540,16 +587,28 @@ printf 'CLIM_SRC=can1\nSPD_SRC=can1\nDTE_SRC=can0\nODO_SRC=can0\nSOC_SRC=can0\nK
 # auto-pauses if the stick runs low on space (NDG_RECMIN_MB) so it can never crowd out the session log/outputs.
 CANREC=$(setv CAN_RECORD); case "$CANREC" in 0|1) ;; *) CANREC=1;; esac
 CANRECF="$HERE/recordings/can/$TS/can_all.log"
+enable_recording(){
 if [ "$CANREC" = 1 ]; then mkdir -p "${CANRECF%/*}"; printf '%s\n' "$CANRECF" > /tmp/.ndg_canrec.tmp && mv -f /tmp/.ndg_canrec.tmp /tmp/.ndg_canrec
 else rm -f /tmp/.ndg_canrec; fi
+}
+# ndg_canrx checks for the recording path at runtime. Feed the EV model
+# immediately without opening a recording or probing free space at boot.
+if [ "$EV6_FIRST" = 1 ]; then rm -f /tmp/.ndg_canrec; else enable_recording; fi
 if [ -x "$W/ndg_canrx" ]; then
   NDG_LOG_RAW=$(setv LOG_RAW) "$W/ndg_canrx" /tmp/.ndg_can.json - 0 >>"$OUT/canrx.log" 2>&1 </dev/null &   # LOG_RAW=0: 0x515-0x517 + VIN-shaped frames zeroed
-  echo "CAN decoder (receive-only) pid=$! (all canN -> /tmp/.ndg_can.json); recording $([ "$CANREC" = 1 ] && echo "ON -> $CANRECF" || echo "off (CAN_RECORD=0)")" >>"$L"
-  if [ "$CANREC" = 1 ]; then _fk=$(df -Pk "$HERE" 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
+  echo "CAN decoder (receive-only) pid=$! (all canN -> /tmp/.ndg_can.json); recording $([ "$CANREC" = 1 ] && { [ "$EV6_FIRST" = 1 ] && echo "deferred" || echo "ON -> $CANRECF"; } || echo "off (CAN_RECORD=0)")" >>"$L"
+  if [ "$EV6_FIRST" != 1 ] && [ "$CANREC" = 1 ]; then _fk=$(df -Pk "$HERE" 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
     # estimate from the parked capture: 1.20 MB in 90 s = 13.0 KB/s ~ 48 MB/h (98 % of it is can1)
     echo "  recording: expect ~48 MB/h; stick free ${_fk:-?} KB -> ~$(( ${_fk:-0} / 1024 / 48 )) h; ndg_canrx logs the measured rate to canrx.log every 10 min" >>"$L"; fi
   stamp "CAN decoder started"
 else echo "CAN decoder: bin/ndg_canrx missing" >>"$L"; fi
+}
+EV6_DECODER_LATE=0
+if [ "$EV6_FIRST" = 1 ] && { [ "$EVOK" != 1 ] || [ "$(setv AA_EV_MODEL)" != 1 ]; }; then
+  EV6_DECODER_LATE=1
+else
+  start_decoder
+fi
 rm -f /tmp/.ndg_cantx.logpath   # every plug: a new CAN TX log in this plug's folder
 
 # ============================================================ 5. ANDROID AUTO ARMING (deadline: before the phone connects)
@@ -572,6 +631,10 @@ if [ "$(setv AA_CLUSTER_TBT)" = 1 ] || [ "$_pc" = 1 ] || [ "$_pc" = 2 ]; then
   ( NDG_SECTION_SYNC_PID="$_aa_sync" AA_NAV_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/arm.sh" ) >/dev/null 2>&1 </dev/null &
   echo "AA_CLUSTER_TBT=$(setv AA_CLUSTER_TBT) AA_PRECOND=${_pc:-0}: launched in background (nav receiver -> AppProjection, CANService follower)" >>"$L"
 fi
+fi   # SUBRUN != 1
+
+start_extras(){
+if [ "$SUBRUN" != 1 ]; then
 # AA_NAVI_MUTE=1: navi_mute.so -> AppNavi, so the factory nav's own cluster frames (free-drive lane strips, no-route arrows)
 # stop fighting ours while AA or CarPlay guides; it mutes only while CANService keeps /tmp/.ndg_navi_mute fresh, and
 # refuses any AppNavi build / car family it has no landmarks for (Oldcustard e9a83a9; 2D landmarks added here).
@@ -589,7 +652,7 @@ if [ "$AAEARLY" = 1 ]; then
   echo "AA_WIRELESS_AUTO=1: early receiver/AP startup is running alongside UI and CAN setup" >>"$L"
   # the early start died (e.g. AppProjection restarted under it): start it once more here (Oldcustard 59baa46)
   _aast=$(sed 's/^[^ ]* //' /tmp/.ndg_aa_status 2>/dev/null | head -n 1)
-  if ! ( . "$CODE/modules/android-auto/_aa_state.sh"; aa_owner_pid >/dev/null ); then
+  if [ "$EV6_RELEASE" != stopped ] && ! ( . "$CODE/modules/android-auto/_aa_state.sh"; aa_owner_pid >/dev/null ); then
     case "$_aast" in STOP:*)   # only a start that reported its stop; "no status yet" may still be starting (never race it)
       ( AA_IF_RUNNING=keep PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
       echo "AA_WIRELESS_AUTO=1: the early start is gone ($_aast) - starting it again here" >>"$L";; esac
@@ -639,9 +702,12 @@ if [ "$HUB" = 1 ]; then
     v=${v%%[!0-9]*}; [ -f "$TAPDIR/aa/${k}_$v" ] && read -r _x < "$TAPDIR/aa/${k}_$v"; done < "$_seed"; rm -f /tmp/.ndg_settings.seed
   echo "tap channel: $TAPDIR ($(grep " $TAPDIR " /proc/mounts | cut -d' ' -f4)) files=$(ls "$TAPDIR" | wc -l) choices=$(ls "$TAPDIR/aa" | wc -l)" >>"$L"
   : > /tmp/.ndg_ui.json
-  JSON=/tmp/.ndg_ui.json PAYDIR="$CODE/payloads" MODDIR="$CODE/modules" TAPDIR="$TAPDIR" RUNLOGDIR="$OUT" sh "$CODE/ndg_runner.sh" >>"$OUT/runner.log" 2>&1 </dev/null &
+  stamp "EV6 observer handoff RAM=${NDG_RT:-0} auto=$EV6_AUTO (USB Wi-Fi loads on wireless AP start)"
+  EV6_AUTO="$EV6_AUTO" JSON=/tmp/.ndg_ui.json PAYDIR="$CODE/payloads" MODDIR="$CODE/modules" TAPDIR="$TAPDIR" RUNLOGDIR="$OUT" sh "$CODE/ndg_runner.sh" >>"$OUT/runner.log" 2>&1 </dev/null &
   echo "runner pid=$! (log -> $OUT/runner.log)" >>"$L"; stamp "runner started"
 fi
+}
+[ "$EV6_FIRST" = 1 ] || start_extras
 # STICK PULLED (the maintainer: the stick is no longer a kill switch; a reboot without it is the failsafe): everything keeps
 # running from RAM. Only what needs the stick stops: (1) logging: the eavesdrop captures, CAN recording, the sync loop; every
 # later log goes to /tmp/.ndg_nolog, a 4 MB tmpfs (a re-created mount dir can never fill RAM); /tmp/.ndg_nousb tells modules
@@ -658,13 +724,30 @@ if [ "$SUBRUN" != 1 ]; then
   ) >/dev/null 2>&1 </dev/null &
   echo $! > /tmp/.ndg_live_watcher   # the re-fire fallback at the top: alive = the stick never left
   echo "unplug watcher pid=$! (stick pulled => logging + CAN transmit stop; the rest keeps running from RAM)" >>"$L"
+# The unplug watcher must be live before waiting. A removed stick must
+# never be used to start a new capture, recording or deferred job.
+if [ "$EV6_FIRST" = 1 ]; then
+  . "$CODE/modules/android-auto/_aa_state.sh"
+  stamp "EV6 AA-first waiting (45 s budget from wireless launch)"
+  ev6_wait "$_ev6_launch" "$_ev6_receiver" || exit 0
+  ev6_attached || exit 0
+  stamp "EV6 AA-first release=$EV6_RELEASE"
+  [ "$EV6_DECODER_LATE" = 1 ] && start_decoder
+  enable_recording
+  start_build_info
+  start_hub
+  start_extras
+  if [ "$EV6_CAPTURE" = 1 ]; then start_capture; fi
+fi
 cat > "$OUT/INDEX.txt" <<NDGIDX
 NDG plug session $TS  (${NDG_NAME:-NDG}, build $NDG_BUILD; one folder per plug in logs/; recordings in ../../recordings/)
   session.log               payload.sh main log (sections, car identity, "@ <uptime>" timeline stamps)
+  ev6-radio.log             passive USB / Android Auto observations up to drive removal
+  ev6-previous.log          previous RAM runner's recent observations, if exported this boot
   INDEX.txt                 this file
   canrx.log                 CAN decoder (receive-only) messages: buses found, per-bus summary, rate
   ../../recordings/can/$TS/can_all.log[.1 .2 ...]   CAN recording (Developer tools + CAN_RECORD=1): every CAN frame,
-                            plug to unplug ("<t_ms> <if> <ID> <dlc|F<len>=CAN FD> <bytes>", '#' = comments). 50 MB per part. Replay: ndg_canrx --replay
+                            recording start to unplug ("<t_ms> <if> <ID> <dlc|F<len>=CAN FD> <bytes>", '#' = comments). 50 MB per part. Replay: ndg_canrx --replay
   runner.log, <script>.log  hub buttons + their output
   system/                   start-up system logs (SYSLOG_CAPTURE=1): SUMMARY.txt first, timeline.txt = vendor app restarts
   startup/                  what the start-up notice waited for (copied ~100 s after start)

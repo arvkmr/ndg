@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build every binary NDG ships, from source, into tooling/bin/. Needs docker (debian:jessie for the in-process
+# Build NDG userspace binaries, from source, into tooling/bin/. Needs docker (debian:jessie for the in-process
 # libraries, which must load into the car's old glibc; alpine for the static third-party tools) and gcc/python3 on
 # the host. Nothing is downloaded from the car's firmware; nothing proprietary is used or produced.
 set -eu

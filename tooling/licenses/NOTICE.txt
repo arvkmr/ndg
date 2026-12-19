@@ -7,6 +7,9 @@ ndg-build.conf). It comes with NO WARRANTY.
 
 Bundled third-party programs keep their own licences:
 
+- Realtek 88x2bu (when present, modules/usb-wifi/drivers/88x2bu.ko) - GPL-2.0-only (GPL-2.0.txt).
+  Copyright (c) 2007-2023 Realtek Corporation. Source and build instructions in third_party/88x2bu.
+  https://github.com/morrownr/88x2bu-20210702/tree/418d71cc00cd18b4a671f8c49ecce9b19cbfd3c9
 - BusyBox (bin/busybox) - GPL-2.0 (GPL-2.0.txt). Built unmodified from the upstream release tarball
   (third_party/fetch_busybox.sh in the NDG repository names the exact version and checksum); the corresponding source
   is published with each NDG release and CI run ("busybox-gpl-source").

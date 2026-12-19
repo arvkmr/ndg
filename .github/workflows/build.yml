@@ -1,10 +1,10 @@
-# Builds every binary from source, assembles the stick build and checks it. On a tag (v*) that is on main, publishes a
-# release with the zip + the GPL source of BusyBox; the release text is that tag's section of CHANGELOG.md
+# Builds NDG userspace from source, assembles the stick build and checks it. On a tag (v*) that is on main, publishes a
+# release with the zip + GPL sources for BusyBox and the T3U; the release text is that tag's section of CHANGELOG.md
 # ("## vYYYY.MM.DD ..."). No firmware file is downloaded or needed at any step.
 # (The CANService / N Sound host tests replay a real CAN capture from the car, which is not published: run them locally.)
 name: build
 on:
-  push: { branches: [main, develop], tags: ["v*"] }
+  push: { branches: [main, develop, ev6/usb-wifi-startup], tags: ["v*"] }
   pull_request:
 permissions: { contents: write }
 jobs:
@@ -20,17 +20,28 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $GITHUB_REF_NAME is not on main: no release"; exit 1; }
       - name: Toolchain
         run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc libc6-dev busybox python3
-      - name: Build all binaries from source (ours + dropbear/BusyBox/tcpdump upstream)
+      - name: Build userspace binaries from source (ours + dropbear/BusyBox/tcpdump upstream)
         run: sh third_party/build-all.sh
       - name: Assemble + check the build (syntax, QML lint, module traces, personal data)
         run: |
           for b in $(python3 -I tooling/builds/ndgbuild.py list); do python3 -I tooling/builds/ndgbuild.py assemble $b "out/$b"; done
+          sh tooling/ev6/test_t3u.sh out/ndg
+          sh tooling/ev6/test_aa_first.sh out/ndg
+          test ! -e out/cd/modules/usb-wifi
           python3 -I tooling/builds/ndgbuild.py zips dist
-      - name: Repository check (no binaries, no private values, no forbidden strings)
+      - name: Repository check (no unapproved binaries, no private values, no forbidden strings)
         run: NO_OCR=1 python3 -I tooling/public/check_public.py
       # The GPL source sits in its own folder / artifact: the stick only needs the build zip, so nobody downloads both.
       - name: GPL source for the shipped BusyBox
         run: sh third_party/fetch_busybox.sh gpl-source
+      - name: Bundle the driver source and build recipe separately
+        run: |
+          cp -R third_party/88x2bu t3u-source
+          cp tooling/licenses/GPL-2.0.txt t3u-source/
+          sh third_party/88x2bu/fetch.sh t3u-source/input
+          tar -czf t3u-source.tar.gz t3u-source
+      - uses: actions/upload-artifact@v4
+        with: { name: t3u-gpl-source, path: t3u-source.tar.gz }
       # GitHub zips every artifact itself: upload the assembled stick folder (out/ndg), not our zip, so the download is ONE zip
       # whose contents go straight onto the stick. Releases still attach dist/*.zip.
       - uses: actions/upload-artifact@v4
@@ -52,3 +63,4 @@ jobs:
           files: |
             dist/*
             gpl-source/*
+            t3u-source.tar.gz

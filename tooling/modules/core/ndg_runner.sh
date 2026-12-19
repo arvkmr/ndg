@@ -135,6 +135,20 @@ lg(){ echo "[$(date +%H:%M:%S 2>/dev/null)] $*"; }   # stdout -> runner.log on t
 lg "runner start pid=$$ sessionbus=$SBUS MODDIR=$MODDIR PAYDIR=$PAYDIR TAPDIR=$TAPDIR ($(ls "$TAPDIR" 2>/dev/null | wc -l) taps) JSON=$JSON"
 NOUSB=0
 while :; do
+  # >>> mod:usb-wifi
+  if [ "$NI" = 0 ]; then
+    if [ "${NDG_RT:-0}" != 1 ]; then
+      lg "EV6 observer skipped: no RAM runtime, keep software drive attached"
+    elif [ -r "$MODDIR/usb-wifi/_diagnostics.sh" ]; then
+      . "$MODDIR/usb-wifi/_diagnostics.sh"
+      ev6_init /tmp/.ndg_ev6 "${RUNLOGDIR:-}"
+    else lg "EV6 observer skipped: missing _diagnostics.sh"
+    fi
+  fi
+  if [ "${NDG_RT:-0}" = 1 ] && command -v ev6_poll >/dev/null 2>&1; then
+    ev6_poll "$MODDIR/usb-wifi" /tmp /proc
+  fi
+  # <<< mod:usb-wifi
   # STICK PULLED (no longer a kill switch): the runner and every tap keep working from RAM; only the logs move to
   # /tmp/.ndg_nolog (a 4 MB tmpfs). A tap whose log redirect pointed at the gone stick would never run at all.
   if [ "$NOUSB" = 0 ] && [ -f /tmp/.ndg_nousb ]; then NOUSB=1; mkdir -p /tmp/.ndg_nolog; RUNLOGDIR=/tmp/.ndg_nolog

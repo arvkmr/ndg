@@ -1,20 +1,45 @@
 # EV6 wireless startup
 
-The general changes live on the local branch `perf/aa-startup`, based on upstream
-`9500d5d`. The scripts match the v2026.12.18 release at `36ea73a` before edits.
-The local `ev6/usb-wifi-startup` branch adds this deployment patch and tests.
-Use the general branch for review of changes shared with standard NDG.
+## Build a stick from this branch
 
-## Applying the EV6 changes
+Use the **ndg** build from `ev6/usb-wifi-startup` for the **TP-Link Archer T3U v1**
+(USB **2357:012d**). This branch includes the prebuilt driver, USB profile,
+status card, EV6 startup changes and Bluetooth variant support. No earlier
+EV6 package, local lab folders or manual patches are needed.
 
-`auto-start.patch` is the complete seven-script delta from the working EV6
-v2026.12.18 package with USB Wi-Fi and vbtd-63 already enabled. It includes
-the shared optimizations. Apply once to an unmodified copy of that EV6
-package, from its root, with `git apply --check /path/to/auto-start.patch`
-followed by `git apply /path/to/auto-start.patch`. The prepared SD copy already
-has these changes. The patch excludes personal settings, binary files and logs.
-For an existing deployment, restore the saved pre-change files together to
-roll back the runtime, documentation and checksum manifest.
+Download the **ndg-stick** artifact from a successful build of this branch,
+or build from the repository root on x86-64 Linux with Docker, Git, GCC,
+libc development headers, BusyBox and Python 3.
+
+```sh
+sh third_party/build-all.sh
+python3 -I tooling/builds/ndgbuild.py assemble ndg out/ndg
+sh tooling/ev6/test_t3u.sh out/ndg
+```
+
+1. Use a compatible Gen5W head unit already set up to launch NDG. The reference
+   car is an EV6 EU 260128, PCB 12, x86-64 kernel `4.1.27-abl` with stock
+   `cfg80211`. Matching the adapter alone does not establish compatibility.
+2. Copy the contents of the artifact or `out/ndg/` to the FAT32 drive root
+   with `payload.sh` at the top level. Keep the existing launcher. Use a
+   powered hub for the drive and T3U together.
+3. Pair the phone with the factory Bluetooth system and enable phone Wi-Fi.
+   For an existing stick check `AA_WIRELESS_AUTO=1` and `PROJ_AP_CH=36` in
+   `ndg-settings.conf`. A `CHANNEL` in `ndg-projection.conf` overrides that
+   setting. Set `COUNTRY` there to your two-letter country code (default PT)
+   and select a locally permitted channel.
+4. Test while parked. The driver loads when the hotspot starts and `wlan0`
+   is absent. Check the Android Auto page or look for
+   `reason=bound id=2357:012d driver=rtl88x2bu` in
+   `logs/<session>/ev6-radio.log`. This confirms the radio binding.
+   Check the phone connection separately.
+
+The [driver recipe](../../third_party/88x2bu/README.md) records the source,
+license and checksum. Other dongle revisions and the Ceed build are outside
+this profile. The `.patch` files here are historical deltas for older
+v2026.12.18 EV6 packages. Do not apply them to branch builds.
+
+## Startup behavior
 
 The EV6 package selects the running Bluetooth variant first, still checking
 the firmware fingerprints. Its adapter check uses the USB ID and driver
@@ -32,6 +57,7 @@ From this repository, with the EV6 package path in `$EV6`, run
 ```sh
 sh tooling/tests/aa_startup.sh "$EV6/modules"
 sh tooling/ev6/test_startup.sh "$EV6/modules"
+sh tooling/ev6/test_t3u.sh "$EV6"
 python3 -B tooling/ev6/test_timing.py
 python3 -B tooling/ev6/aa_starts.py "$EV6/logs"
 ```
@@ -44,9 +70,8 @@ to a responsive map. A cold boot can still encounter the restart guard.
 
 ## USB launch timing and second optimization pass
 
-Apply `usb-startup.patch` once **after** `auto-start.patch` on an EV6 release
-copy. The SD deployment already contains both. The second patch also updates
-the notice diagnostics helper. Its common changes are in `a5e09eb`.
+The second optimization pass also updates the notice diagnostics helper.
+Its common changes are in `a5e09eb`.
 Run `sh tooling/tests/usb_startup.sh "$EV6"` to check the release copy.
 
 With system capture enabled, `usb-boot.log` records only kernel timestamps
@@ -69,8 +94,6 @@ changes are outside this RAM-only deployment.
 
 ## Parallel RAM staging and phase measurements
 
-The third patch is `parallel-startup.patch`. Apply once after
-`usb-startup.patch` to an EV6 package. The prepared card includes it.
 Only a fresh fast automatic start with a valid plug sample and no competing
 CarPlay auto-start is eligible for the early copy. Previous RAM directories
 and active sessions use the existing teardown order. A copy failure keeps
@@ -86,9 +109,7 @@ alive. Removing the card during startup can lose recent log lines.
 
 ## EV6 Android Auto first
 
-Apply `aa-first.patch` after `parallel-startup.patch` to the EV6 package.
-Copy `_aa_first.sh` to `modules/android-auto/` and `ev6-startup.conf` to
-the package root. The prepared card includes all three. Test with
+The build ships `modules/android-auto/_aa_first.sh` and `ev6-startup.conf`. Test with
 `sh tooling/ev6/test_aa_first.sh "$EV6"`. To use the previous scheduling,
 set the single line in `ev6-startup.conf` to `AA_FIRST=0` or remove that file.
 

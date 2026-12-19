@@ -1,4 +1,4 @@
-/* ndg_vbtd_bridge.so — loaded INTO the running vbtd-51 by ndg_inject (NO vbtd restart). RAM-only.
+/* ndg_vbtd_bridge.so — loaded INTO the running vbtd-51 or vbtd-63 by ndg_inject (NO vbtd restart). RAM-only.
  * Routes Android Auto and CarPlay iAP2 SPP (RFCOMM) bytes to protocol-specific workers.
  * AA uses a Unix socket; CarPlay uses the iap2bt BT_HDR RX/TX FIFOs. One live SPP slot is selected at a time.
  *
@@ -48,14 +48,17 @@
 #include <unistd.h>
 
 #define DIR_ "/run/ndg_aa"
-#define RVA_MAP     0xF786A0UL
-#define RVA_RECV    0x490EC0UL
-#define RVA_INVOKE  0x499B40UL
-#define RVA_MANAGER 0x499B80UL
-#define RVA_EVVT    0xF3E030UL
-#define RVA_CB      0xF80900UL
-#define RVA_SEND    0x786D50UL
-#define RVA_IOCTL   0x9231B0UL
+struct vbtd_profile {
+    const char *name;
+    uintptr_t map, recv, invoke, manager, evvt, cb, send, ioctl;
+};
+static const struct vbtd_profile VBTD_PROFILES[] = {
+    /* vbtd-51 (260128 sha256 55e21d07...) */
+    { "/vbtd-51", 0xF786A0UL, 0x490EC0UL, 0x499B40UL, 0x499B80UL, 0xF3E030UL, 0xF80900UL, 0x786D50UL, 0x9231B0UL },
+    /* vbtd-63 (260128 sha256 c56b68fd...) — same symbol sizes, 0xB0 slot stride & prologue */
+    { "/vbtd-63", 0xF806E0UL, 0x491C90UL, 0x49A910UL, 0x49A950UL, 0xF45F10UL, 0xF88940UL, 0x788D50UL, 0x92E6E0UL },
+};
+static const struct vbtd_profile *PROF;
 #define EV_RECV     0x2916
 #define NSLOT 7
 #define SLOT 0xB0
@@ -155,31 +158,32 @@ static void recv_hook(void *ev) {
 
 static int resolve_and_find(int verbose) {
     void *self = dlopen(NULL, RTLD_NOW);
+    if (!PROF) { lg("LANDMARK FAIL no vbtd profile selected"); return -1; }
     struct { const char *n; uintptr_t rva; void **out; } t[] = {
-        { "_ZN13VBTSppManager15eventHandlerMapE", RVA_MAP, NULL },
-        { "_ZN13VBTSppManager21VBTSppReceivedDataCfmEP16T_VBT_EVENT_BASE", RVA_RECV, NULL },
-        { "_Z12BrcmSpp_sendjPhi", RVA_SEND, (void **)&bSend },
-        { "UIPC_Ioctl_Client", RVA_IOCTL, (void **)&uIoctl },
-        { "gBrcmSppCb", RVA_CB, NULL },
+        { "_ZN13VBTSppManager15eventHandlerMapE", PROF->map, NULL },
+        { "_ZN13VBTSppManager21VBTSppReceivedDataCfmEP16T_VBT_EVENT_BASE", PROF->recv, NULL },
+        { "_Z12BrcmSpp_sendjPhi", PROF->send, (void **)&bSend },
+        { "UIPC_Ioctl_Client", PROF->ioctl, (void **)&uIoctl },
+        { "gBrcmSppCb", PROF->cb, NULL },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         void *a = dlsym(self, t[i].n);
-        if (!a || (uintptr_t)a != BASE + t[i].rva) { lg("LANDMARK FAIL %s dlsym=%p expected=%#lx", t[i].n, a, (unsigned long)(BASE + t[i].rva)); return -1; }
+        if (!a || (uintptr_t)a != BASE + t[i].rva) { lg("LANDMARK FAIL %s (%s) dlsym=%p expected=%#lx", PROF->name, t[i].n, a, (unsigned long)(BASE + t[i].rva)); return -1; }
         if (t[i].out) *t[i].out = a;
     }
-    CB = BASE + RVA_CB; EVVT = BASE + RVA_EVVT;
+    CB = BASE + PROF->cb; EVVT = BASE + PROF->evvt;
     uint8_t pb[sizeof RECV_ORIG];
-    if (sread(BASE + RVA_RECV, pb, sizeof pb) || memcmp(pb, RECV_ORIG, sizeof pb)) { lg("LANDMARK FAIL VBTSppReceivedDataCfm prologue"); return -1; }
+    if (sread(BASE + PROF->recv, pb, sizeof pb) || memcmp(pb, RECV_ORIG, sizeof pb)) { lg("LANDMARK FAIL VBTSppReceivedDataCfm prologue"); return -1; }
     /* walk the unordered_map singly-linked node list from _M_before_begin (map+0x10) */
     uintptr_t node = 0; int n = 0; HOOK_SLOT = NULL;
-    if (sread(BASE + RVA_MAP + 0x10, &node, 8)) return -1;
+    if (sread(BASE + PROF->map + 0x10, &node, 8)) return -1;
     while (node && n < 256) {
         uintptr_t nx = 0, fn = 0, mg = 0, iv = 0; uint16_t key = 0;
         if (sread(node, &nx, 8) || sread(node + 8, &key, 2) || sread(node + 0x10, &fn, 8) || sread(node + 0x20, &mg, 8) || sread(node + 0x28, &iv, 8)) { lg("map walk read fail at %#lx", (unsigned long)node); return -1; }
-        if (verbose) lg("  map node key=%#06x fn=%#lx(rva %#lx) mgr_ok=%d inv_ok=%d", key, (unsigned long)fn, (unsigned long)(fn - BASE), mg == BASE + RVA_MANAGER, iv == BASE + RVA_INVOKE);
+        if (verbose) lg("  map node key=%#06x fn=%#lx(rva %#lx) mgr_ok=%d inv_ok=%d", key, (unsigned long)fn, (unsigned long)(fn - BASE), mg == BASE + PROF->manager, iv == BASE + PROF->invoke);
         if (key == EV_RECV) {
-            if (mg != BASE + RVA_MANAGER || iv != BASE + RVA_INVOKE) { lg("REFUSE: 0x2916 node is not a plain-fnptr std::function"); return -1; }
-            if (fn != BASE + RVA_RECV && fn != (uintptr_t)recv_hook) { lg("REFUSE: 0x2916 handler is %#lx (neither vendor nor ours) - another hook present?", (unsigned long)fn); return -1; }
+            if (mg != BASE + PROF->manager || iv != BASE + PROF->invoke) { lg("REFUSE: 0x2916 node is not a plain-fnptr std::function"); return -1; }
+            if (fn != BASE + PROF->recv && fn != (uintptr_t)recv_hook) { lg("REFUSE: 0x2916 handler is %#lx (neither vendor nor ours) - another hook present?", (unsigned long)fn); return -1; }
             HOOK_SLOT = (volatile uintptr_t *)(node + 0x10);
         }
         node = nx; n++;
@@ -389,7 +393,11 @@ __attribute__((constructor)) static void init(void) {
     char exe[256] = ""; ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1); if (el > 0) exe[el] = 0;
     dl_iterate_phdr(phdr_cb, NULL);
     lg("=== ndg_vbtd_bridge loaded into pid %d exe=%s base=%#lx", getpid(), exe, (unsigned long)BASE);
-    if (!strstr(exe, "/vbtd-51")) { lg("not vbtd-51 -> idle"); return; }
+    for (unsigned i = 0; i < sizeof VBTD_PROFILES / sizeof VBTD_PROFILES[0]; i++) {
+        if (strstr(exe, VBTD_PROFILES[i].name)) { PROF = &VBTD_PROFILES[i]; break; }
+    }
+    if (!PROF) { lg("not vbtd-51 or vbtd-63 -> idle"); return; }
+    lg("selected profile %s", PROF->name);
     VALID = resolve_and_find(1) == 0;
     { char cmd[] = DIR_ "/vbtd_cmd"; mkfifo(cmd, 0600); }   /* before the "landmarks" line: bridge-ensure.sh writes as soon as it sees it */
     lg("landmarks %s", VALID ? "VALIDATED (not armed yet)" : "FAILED -> only 'status'");

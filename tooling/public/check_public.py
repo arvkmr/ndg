@@ -6,15 +6,18 @@
   OCR=1 ...                                            also read text in images (slow; off by default)
 
 The text checks always run. Reading text inside images (tesseract) is slow, so it is OPT-IN: pass OCR=1 to enable it.
-Fails (exit 1) on: an ELF / archive / compiled file, an unexpected binary type, any file > 5 MB, any value from
+Fails (exit 1) on: an unapproved ELF / archive / compiled file, an unexpected binary type, any file > 5 MB, any value from
 tooling/private/ndg-private.conf, any VIN-shaped value, any FORBIDDEN string, and (with OCR=1 and tesseract
 installed) any of them readable in an image.
 It never changes a file, never touches the network.
 """
-import os, re, shutil, subprocess, sys
+import hashlib, os, re, shutil, subprocess, sys
 
 ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or "."
 PRIV = os.path.join(ROOT, "tooling", "private", "ndg-private.conf")
+# Only the reproducible T3U module from third_party/88x2bu is shipped prebuilt.
+T3U = "tooling/modules/usb-wifi/drivers/88x2bu.ko"
+T3U_SHA256 = "659d31b13b6484b4a50255d5eddbffa9f2ecf546abcc35e0550b76e76ffe44cb"
 OK_BIN = (".png", ".jpg", ".jpeg", ".gif", ".ogg")
 # personal / unannounced / identifying strings that must never be published (case-sensitive)
 FORBIDDEN = ["TARA", "CAMI", "Tóg Amach", "blackdragon", "cohaolain", "@gmail", "InsterNet", "Dublin", "Northwood",
@@ -82,6 +85,12 @@ def main():
         b = open(p, "rb").read()
         if len(b) > 5 * 1024 * 1024:
             bad.append("too big (%d MB): %s" % (len(b) >> 20, rel))
+        if rel == T3U:
+            if hashlib.sha256(b).hexdigest() != T3U_SHA256:
+                bad.append("unexpected T3U driver digest: " + rel)
+            if any(v.encode() in b for v in priv):
+                bad.append("PRIVATE value in " + rel)
+            continue
         if b[:4] == b"\x7fELF" or b[:2] == b"PK" or b[:4] == b"\x1f\x8b\x08\x00":
             bad.append("binary/archive: " + rel); continue
         if b"\0" in b[:8192]:
@@ -123,7 +132,7 @@ def main():
     if bad:
         print("  NOT clean")
         return 1
-    print("  OK   no binaries, no private values, no forbidden strings")
+    print("  OK   no unapproved binaries, no private values, no forbidden strings")
     return 0
 
 

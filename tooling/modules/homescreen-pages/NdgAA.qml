@@ -31,21 +31,32 @@ Item {
     property string aaRaw: strip(aaStatus)
     // "STOP: ..." = a step failed; "STOPPED ..." (Stop button / stop during bring-up) is NOT a failure (it read "Couldn't start")
     property bool aaFail: wl !== "" ? wl === "failed" : /^(STOP:|REFUSED)/.test(aaRaw)
-    property bool apUp: wl !== "" ? wl === "waiting" : (aaRaw.indexOf("AP-ENABLED") >= 0 || /^S[6-9] /.test(aaRaw))
-    // no Wi-Fi chip (pcb_version 11/12, payload.sh -> /tmp/.ndg_support.json "wifi":0): wireless is impossible; the cable works
-    property bool noWifi: !!(hub && hub.sup && hub.sup.wifi === 0)
+    // The watcher enters "waiting" at S4. The phone needs the Bluetooth listener at S8.
+    property bool listenReady: /^S8 ListenSPP accepted\b/.test(aaRaw)
+    property bool listenFailed: /^S8 ListenSPP failed\b/.test(aaRaw)
+    property bool linking: /^S9 /.test(aaRaw) && !/^S9 (an iPhone|keepalive)/.test(aaRaw)
+    property string progressTitle: listenFailed ? "Bluetooth setup failed"
+                                 : linking ? "Connecting…" : listenReady ? "Waiting for the phone" : "Starting…"
+    property string progressDetail: listenFailed ? "Tap Restart to retry Bluetooth setup"
+                                  : linking ? "Setting up the wireless connection"
+                                  : listenReady ? "Turn on phone Bluetooth and Wi-Fi, then open Android Auto"
+                                  : "Setting up the hotspot and Bluetooth"
+    // no Wi-Fi chip (pcb_version 11/12): keep controls available when usb-wifi module is in this build
+    property bool noWifi: !!(hub && hub.sup && hub.sup.wifi === 0 && !hub.feat("usb-wifi"))
+    property bool usbWifiOnly: !!(hub && hub.sup && hub.sup.wifi === 0 && hub.feat("usb-wifi"))
     property string wlTitle: sessKind === "wired" ? "Connected (USB)" : noWifi ? "USB cable only"
                            : (sessKind === "wireless" || wl === "connected" || (!sessFresh && phoneOn) ? "Connected (wireless)"
                            : (wl === "stopping" ? "Stopping…"
-                           : (wlRunning ? (apUp ? "Waiting for the phone" : "Starting…") : (aaFail ? "Couldn't start" : "Off"))))
+                           : (wlRunning ? progressTitle : (aaFail ? "Couldn't start" : "Off"))))
     property color wlColor: sessKind === "wired" || sessKind === "wireless" || wl === "connected" || (!sessFresh && phoneOn) ? "#5BD17A" : (wlRunning ? "#D9A441" : (aaFail ? "#F07A6A" : "#C9CDD2"))
     property string wlSub: sessKind === "wired" ? "Android Auto is running over the USB cable"
-                         : noWifi ? "This head unit has no Wi-Fi chip (PCB " + (hub.sup.pcb || "?") + "): no wireless; the settings below work over the cable"
+                         : noWifi ? "No built-in Wi-Fi (PCB " + (hub.sup.pcb || "?") + "): no wireless; the settings below work over the cable"
                          : (sessKind === "wireless" || wl === "connected" || (!sessFresh && phoneOn) ? "Android Auto is running over the car's hotspot"
                          : (wl === "stopping" ? "Closing the hotspot and the Android Auto receiver"
-                         : (wlRunning ? (apUp ? "Hotspot " + pg.ssid + " is on: open Android Auto on the phone (stuck? tap Restart)" : "Setting up the hotspot and the Android Auto receiver")
+                         : (wlRunning ? progressDetail
                          : (aaFail ? "Tap i for the step that stopped it, then Start again"
-                         : (pg.set.AA_WIRELESS_AUTO === 1 ? "Starts by itself at the next plug-in" : "Parked, phone paired over Bluetooth: tap Start now")))))
+                         : (pg.usbWifiOnly ? "No built-in Wi-Fi (PCB " + (hub.sup.pcb || "?") + "): plug USB Wi-Fi adapter + pair BT, then tap Start now"
+                         : (pg.set.AA_WIRELESS_AUTO === 1 ? "Starts by itself at the next plug-in" : "Parked, phone paired over Bluetooth: tap Start now"))))))
     function readFile(path, cb) {
         var x = new XMLHttpRequest()
         x.onreadystatechange = function() { if (x.readyState === XMLHttpRequest.DONE) cb(x.responseText || "") }
@@ -115,7 +126,7 @@ Item {
     Column { id: cards; x: 0; y: 52; spacing: 12
     // ---------------- wireless ----------------
     NdgCard {
-        width: pg.cw; height: pg.r1h; title: pg.noWifi ? "Android Auto" : "Wireless Android Auto"; note: pg.noWifi ? "no Wi-Fi on this head unit" : "hotspot " + pg.ssid + " · 5 GHz"
+        width: pg.cw; height: pg.r1h; title: pg.noWifi ? "Android Auto" : "Wireless Android Auto"; note: pg.noWifi ? "no built-in Wi-Fi" : "hotspot " + pg.ssid + " · 5 GHz"
         accent: pg.phoneOn || pg.sessKind === "wired" || pg.sessKind === "wireless"
         help: "Uses the car's own Android Auto receiver over the shared 5 GHz projection hotspot (" + pg.ssid + "). Parked, phone paired over Bluetooth: tap Start now, then open Android Auto on the phone. While either wireless projection owns the hotspot, the car's own Wi-Fi client is off. Stop Android Auto leaves it up if CarPlay is active; otherwise Wi-Fi returns to normal. Pulling the stick does not stop it. A phone on the USB cable shows here as Connected (USB)."
         Row { x: 0; y: 0; spacing: 8; width: parent.width

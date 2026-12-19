@@ -84,9 +84,25 @@ client_guard(){ command -v systemctl >/dev/null 2>&1 || return 0
   tmo 10 systemctl stop wifi-connect.service >/dev/null 2>&1; echo "ap: stopped wifi-connect.service (a home-Wi-Fi client would take wlan0 back)"; }
 start_ap(){
   ssid=$1; psk=$2; ch=$3; bb=$4; hidden=${5:-0}; freq=$((5000 + ch * 5))
-  [ -d "/sys/class/net/$WLAN" ] || { grep -qi bcmdhd /proc/modules 2>/dev/null || modprobe bcmdhd 2>/dev/null; n=0; while [ ! -d "/sys/class/net/$WLAN" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done; }
+  if [ ! -d "/sys/class/net/$WLAN" ]; then
+    # >>> mod:usb-wifi
+    _uw="${0%/*}/../usb-wifi"
+    if ( . "$_uw/_car_load.sh" && usb_wifi_present "$_uw" ); then
+      ( . "$_uw/_car_load.sh" && usb_wifi_load "$_uw" "$(ap_country)" ) || { echo "USB Wi-Fi driver load failed"; return 1; }
+    else
+    # <<< mod:usb-wifi
+      grep -qi bcmdhd /proc/modules 2>/dev/null || modprobe bcmdhd 2>/dev/null
+      n=0; while [ ! -d "/sys/class/net/$WLAN" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done
+    # >>> mod:usb-wifi
+    fi
+    # <<< mod:usb-wifi
+  fi
   [ -d "/sys/class/net/$WLAN" ] || { echo "no wlan0 device"; return 1; }
-  command -v wl >/dev/null 2>&1 && { tmo 4 wl -i "$WLAN" country "$(ap_country)" >/dev/null 2>&1; tmo 4 wl -i "$WLAN" chanspec "$ch/20" >/dev/null 2>&1; }
+  if grep -qi bcmdhd /proc/modules 2>/dev/null && command -v wl >/dev/null 2>&1; then
+    tmo 4 wl -i "$WLAN" country "$(ap_country)" >/dev/null 2>&1
+    tmo 4 wl -i "$WLAN" chanspec "$ch/20" >/dev/null 2>&1
+  fi
+  echo "ap: radio available (+$(el)s)"
   tmo 8 systemctl stop supplicantmanager.path supplicantmanager.service >/dev/null 2>&1
   client_guard
   _k=$(pidof wpa_supplicant 2>/dev/null); [ -n "$_k" ] && kill -9 $_k 2>/dev/null

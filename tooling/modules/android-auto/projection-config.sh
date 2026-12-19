@@ -1,6 +1,6 @@
 #!/bin/sh
 # Read shared projection AP identity from USB-only config without sourcing/evaluating it.
-# Optional <stick>/ndg-projection.conf: SSID=InsterAA, CHANNEL=149, HIDDEN=0, NAME=<HU name>
+# Optional <stick>/ndg-projection.conf: SSID=InsterAA, CHANNEL=36, HIDDEN=0, NAME=<HU name>
 PROJ_SSID=InsterAA; PROJ_NAME=
 unset PROJ_CH PROJ_HIDDEN
 while IFS='=' read -r _pk _pv || [ -n "$_pk" ]; do
@@ -10,7 +10,11 @@ while IFS='=' read -r _pk _pv || [ -n "$_pk" ]; do
   esac
 done 2>/dev/null < /tmp/.ndg_settings.conf
 PROJ_CH=${PROJ_CH:-}; PROJ_HIDDEN=${PROJ_HIDDEN:-}
-[ -n "$PROJ_CH" ] || PROJ_CH=149
+_default_ch=149
+# >>> mod:usb-wifi
+_default_ch=36
+# <<< mod:usb-wifi
+[ -n "$PROJ_CH" ] || PROJ_CH=$_default_ch
 [ -n "$PROJ_HIDDEN" ] || PROJ_HIDDEN=0
 # Hotspot name from the car (gschuurman 72da4af / 244af59, Kia Ceed): <car>AA, e.g. CeedAA; InsterAA on the Inster and
 # whenever the car is not known. Decided ONCE per boot and kept in /tmp/.ndg_aa_ssid, so Android Auto and CarPlay (both
@@ -35,7 +39,7 @@ fi
 if [ -z "$_ps" ]; then _ps="$(proj_car_name)AA"; printf '%s' "$_ps" > /tmp/.ndg_aa_ssid 2>/dev/null; fi
 PROJ_SSID=$_ps
 # AP regulatory country (Oldcustard 48948ec): COUNTRY=<2 letters> in ndg-projection.conf, or AA_AP_COUNTRY in the
-# environment; PT otherwise (as before). Channel 149 (default) must be allowed there. projection-ap.sh reads the file.
+# environment; PT otherwise (as before). Choose a channel allowed there. projection-ap.sh reads the file.
 PROJ_COUNTRY=${AA_AP_COUNTRY:-}
 PROJ_FILE="${USB_ROOT:-}/ndg-projection.conf"
 if [ -f "$PROJ_FILE" ]; then
@@ -51,10 +55,10 @@ esac
 printf '%s\n' "$PROJ_COUNTRY" > /tmp/.ndg_ap_country 2>/dev/null
 case "$PROJ_SSID" in ''|*[!A-Za-z0-9._-]*) PROJ_SSID=InsterAA;; esac
 [ "${#PROJ_SSID}" -le 32 ] || PROJ_SSID=InsterAA
-case "$PROJ_CH" in 36|40|44|48|149|153|157|161) ;; *) PROJ_CH=149;; esac
+case "$PROJ_CH" in 36|40|44|48|149|153|157|161) ;; *) PROJ_CH=$_default_ch;; esac
 case "$PROJ_HIDDEN" in 1) ;; *) PROJ_HIDDEN=0;; esac
 case "$PROJ_NAME" in *[!A-Za-z0-9._\ -]*|'') PROJ_NAME=;; esac
 [ "${#PROJ_NAME}" -le 32 ] || PROJ_NAME=$(printf '%s' "$PROJ_NAME" | cut -c1-32)
-# Validated vbtd-51 fingerprints (comma list, same set as wireless.sh EXP_VBT): 260128, 260319.
+# Validated vbtd-51 (260128, 260319) and vbtd-63 (260128) fingerprints.
 # The shared bridge and the CarPlay worker both accept any of these and refuse anything else.
-PROJ_VBT_HASHES=55e21d077082e97f56fb113a1d3b216c0f2e63aa02fc4cd754a6593bc6cec9e0,e3347501b573d90e533ee915268d9cbe0a00931d8063d082e427c2af3061a387
+PROJ_VBT_HASHES=55e21d077082e97f56fb113a1d3b216c0f2e63aa02fc4cd754a6593bc6cec9e0,e3347501b573d90e533ee915268d9cbe0a00931d8063d082e427c2af3061a387,c56b68fdd35b16b95688ab54a48ffb9f18034d925c057e86f8b9fe304f8b26b9

@@ -7,17 +7,22 @@ NDG_DIR="${NDG_DIR:-$(cd "$(dirname "$0")" && pwd)}"      # this module's folder
 NDG_MODS="$(cd "$NDG_DIR/.." && pwd)"                    # modules/ : another module's script = "$NDG_MODS/<module>/<action>.sh"
 NDG_CODE="$(cd "$NDG_MODS/.." && pwd)" # where scripts + binaries run from (RAM copy /tmp/.ndg_rt since)
 # this build's folder ON THE STICK (settings, private config, results): payload.sh records it; else the code root (older layout)
-USB_ROOT="${USB_ROOT:-$(cat /tmp/.ndg_stick_dir 2>/dev/null)}"; [ -n "$USB_ROOT" ] || USB_ROOT="$NDG_CODE"
-USB_MNT=$(cat /tmp/.ndg_stick_mnt 2>/dev/null); [ -n "$USB_MNT" ] || USB_MNT=$(df -P "$USB_ROOT" 2>/dev/null | tail -n 1 | sed 's/.* //'); [ -n "$USB_MNT" ] || USB_MNT="$USB_ROOT"
+if [ -z "${USB_ROOT:-}" ]; then IFS= read -r USB_ROOT 2>/dev/null < /tmp/.ndg_stick_dir || :; fi
+[ -n "${USB_ROOT:-}" ] || USB_ROOT="$NDG_CODE"
+USB_MNT=""
+IFS= read -r USB_MNT 2>/dev/null < /tmp/.ndg_stick_mnt || :
+[ -n "$USB_MNT" ] || USB_MNT=$(df -P "$USB_ROOT" 2>/dev/null | tail -n 1 | sed 's/.* //'); [ -n "$USB_MNT" ] || USB_MNT="$USB_ROOT"
 # the stick pulled (no longer a kill switch): logs go to a 4 MB RAM folder instead; nothing else changes
 ndg_stick_in(){ [ ! -f /tmp/.ndg_nousb ] && grep -q " $USB_MNT " /proc/mounts 2>/dev/null; }
 LOGROOT="$USB_ROOT"
 if ! ndg_stick_in; then mkdir -p /tmp/.ndg_nolog; grep -q " /tmp/.ndg_nolog " /proc/mounts 2>/dev/null || mount -t tmpfs -o size=4m,mode=0755 ndgnolog /tmp/.ndg_nolog 2>/dev/null
   LOGROOT=/tmp/.ndg_nolog; fi
 TS=$(date +%Y%m%d-%H%M%S 2>/dev/null); case "$TS" in 19700101*|"") TS="up$(cut -d. -f1 /proc/uptime 2>/dev/null)s";; esac
-MOD="$(basename "$NDG_DIR").$(basename "$0" .sh)"   # e.g. precond.start (the folder name says which module)
+_ndg_action=${0##*/}; _ndg_dir=${NDG_DIR%/}
+MOD="${_ndg_dir##*/}.${_ndg_action%.sh}"   # e.g. precond.start (the folder name says which module)
 # output: inside this plug's folder logs/<plug ts>/<module>-<hhmmss>/; no plug session -> logs/<ts>-<module>/
-OUT=""; _ss=$(cat /tmp/.ndg_session_dir 2>/dev/null)
+OUT=""; _ss=""
+IFS= read -r _ss 2>/dev/null < /tmp/.ndg_session_dir || :
 case "$_ss" in "$LOGROOT"/logs/*) [ -d "$_ss" ] && OUT="$_ss/$MOD-$(date +%H%M%S 2>/dev/null || cut -d. -f1 /proc/uptime)";; esac
 [ -n "${OUT:-}" ] || OUT="$LOGROOT/logs/$TS-$MOD"
 mkdir -p "$OUT" 2>/dev/null; L="$OUT/log.txt"

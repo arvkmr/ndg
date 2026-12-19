@@ -29,8 +29,9 @@ aa_wait_gone(){ _w=0; while [ "$_w" -lt "${1:-30}" ] && aa_owner_pid >/dev/null;
 # rc 0 = a phone is on the USB bus in Android accessory (AOA) mode (18d1:2d00-2d05): what a wired AA session runs over
 aa_aoa_present(){
   for _d in "$AA_SYSUSB"/*; do
-    [ "$(cat "$_d/idVendor" 2>/dev/null)" = 18d1 ] || continue
-    case "$(cat "$_d/idProduct" 2>/dev/null)" in 2d0[0-5]) return 0;; esac
+    read -r _aoa_vendor 2>/dev/null < "$_d/idVendor" && [ "$_aoa_vendor" = 18d1 ] || continue
+    read -r _aoa_product 2>/dev/null < "$_d/idProduct" || continue
+    case "$_aoa_product" in 2d0[0-5]) return 0;; esac
   done; return 1; }
 # aa_session_kind SOCK OWNER DT AOA USBFD -> wireless | wired | none   (pure: the session watcher's decision, host-tested)
 #   SOCK  1 = a phone TCP connection ESTABLISHED on :5288     OWNER = live wireless.sh pid or empty

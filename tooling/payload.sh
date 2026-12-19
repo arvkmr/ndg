@@ -233,6 +233,34 @@ killp(){ if command -v pgrep >/dev/null 2>&1; then for k in "$@"; do for q in $(
 killp_needed(){ [ -f /tmp/.ndg_menu.state ] || [ -f /tmp/.ndg_runner.pid ] || [ -f /tmp/.ndg_spdmon.pid ] || [ -d /tmp/.ndg_cantx_bus ] || [ -f /tmp/.ndg_hu_alive ]; }
 BIN="$CODE/bin"; [ -d "$BIN" ] || BIN="$CODE"
 
+# Stage into a new directory only. On fresh fast AA starts, overlap the USB
+# reads with plug setup. Replugs keep the original teardown-before-copy order.
+RT=/tmp/.ndg_rt; RTCP=""
+prepare_runtime(){
+  _need=$(cd "$HERE" && du -sk payload.sh ndg_runner.sh modules payloads bin homescreen-pages 2>/dev/null | awk '{k+=$1} END{print k+0}')
+  _free=$(df -Pk /tmp 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
+  if [ "${_free:-0}" -gt $(( ${_need:-0} * 3 + 8192 )) ] 2>/dev/null; then
+    stamp "copy to RAM started (${_need} KB, /tmp free ${_free} KB)"
+    rm -rf "$RT.new" && mkdir -p "$RT.new" && cd "$HERE" || return 1
+    mkdir -p payloads && cp -a payload.sh ndg_runner.sh modules payloads bin homescreen-pages "$RT.new"/ || return 1
+    for _c in ndg-build.conf ndg-settings.default.conf ndg-support.conf; do
+      [ -f "$_c" ] || continue
+      cp "$_c" "$RT.new"/ || return 1
+    done
+    echo "$_need" > "$RT.new/.complete" || return 1
+    stamp "RAM copy complete" || :
+  else echo "RAM runtime: NOT copied (/tmp free ${_free:-?} KB, need ${_need:-?} KB x3) - running from the stick; pulling it will break taps" >>"$L"; return 1; fi
+}
+
+start_copy(){
+  [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_NO_RT:-0}" != 1 ] && [ -f "$HERE/payload.sh" ] || return 0
+  ( prepare_runtime ) </dev/null >/dev/null 2>&1 & RTCP=$!
+}
+if [ -n "${NDG_PLUG_SAMPLE:-}" ] && [ ! -e "$RT" ] && [ ! -e "$RT.new" ] &&
+   [ ! -e /tmp/.ndg_aa76.pid ] && ! killp_needed && [ "$(setv CP_WIRELESS_AUTO)" != 1 ]; then
+  start_copy
+fi
+
 # ============================================================ 0. STARTUP NOTICE (deadline: before the notice is first drawn) - FIRST
 # press the start-up safety notice's Confirm as soon as the car enables it. The app compiles that screen when it first
 # shows it, so the overlay must be bound before then (AppStandbyClock starts ~6 s after boot; SINON starts us ~5.8 s).
@@ -286,21 +314,8 @@ if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ]; then
   [ -n "$_prev" ] && { echo "previous session in this boot: stopped/asked to stop:$_prev" >>"$L"; stamp "previous session's jobs stopped"; }
 fi
 
-# ============================================================ 0b. COPY THE BUILD TO RAM (after the deadline-critical bind)
-# Runs in the background while the AA notice probe reads; the switch to RAM happens right after it. Into a NEW folder, then a
-# rename: a previous plug's processes keep their open files. Not enough RAM / copy failed = keep running from the stick (logged).
-RT=/tmp/.ndg_rt; RTCP=""
-if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_NO_RT:-0}" != 1 ] && [ -f "$HERE/payload.sh" ]; then
-  _need=$(cd "$HERE" && du -sk payload.sh ndg_runner.sh modules payloads bin homescreen-pages 2>/dev/null | awk '{k+=$1} END{print k+0}')
-  _free=$(df -Pk /tmp 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
-  if [ "${_free:-0}" -gt $(( ${_need:-0} * 3 + 8192 )) ] 2>/dev/null; then
-    ( rm -rf "$RT.new"; mkdir -p "$RT.new" && cd "$HERE" && \
-      mkdir -p payloads && cp -a payload.sh ndg_runner.sh modules payloads bin homescreen-pages "$RT.new"/ && \
-      for _c in ndg-build.conf ndg-settings.default.conf ndg-support.conf; do [ -f "$_c" ] && cp "$_c" "$RT.new"/; done && \
-      echo "$_need" > "$RT.new/.complete" ) </dev/null >/dev/null 2>&1 & RTCP=$!
-    stamp "copy to RAM started (${_need} KB, /tmp free ${_free} KB)"
-  else echo "RAM runtime: NOT copied (/tmp free ${_free:-?} KB, need ${_need:-?} KB x3) - running from the stick; pulling it will break taps" >>"$L"; fi
-fi
+# Replugs and normal starts have not yet copied the build.
+[ -n "$RTCP" ] || start_copy
 
 # ============================================================ 0. AA NOTICE PROBE (read-only; before any bind/inject)
 # reads the Android Auto first-use-notice state as the car left it, before anything of ours runs (capped at 5 s: the
@@ -315,31 +330,19 @@ if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ -f "$CODE/modules/android-
   fi
 fi
 if [ -n "$RTCP" ]; then
-  wait "$RTCP" 2>/dev/null
-  if [ -f "$RT.new/.complete" ]; then
-    rm -rf "$RT.old"; [ -d "$RT" ] && mv "$RT" "$RT.old"; mv "$RT.new" "$RT" && { rm -rf "$RT.old" & }
-    stamp "build copied to RAM ($RT): continuing from there"
-    export NDG_SETTINGS_PID=$$ NDG_RT=1 NDG_STICK="$HERE" NDG_TS="$TS" NDG_SYNCPID="$SYNCPID"
-    cd "$RT" && exec sh "$RT/payload.sh"
-    echo "RAM runtime: exec FAILED - continuing from the stick" >>"$L"
+  stamp "waiting for RAM copy"
+  if wait "$RTCP" 2>/dev/null && [ -f "$RT.new/.complete" ]; then
+    if { [ ! -d "$RT" ] || { rm -rf "$RT.old" && mv "$RT" "$RT.old"; }; } && mv "$RT.new" "$RT"; then
+      if [ -d "$RT.old" ]; then rm -rf "$RT.old" & fi
+      stamp "build copied to RAM ($RT): continuing from there"
+      export NDG_SETTINGS_PID=$$ NDG_RT=1 NDG_STICK="$HERE" NDG_TS="$TS" NDG_SYNCPID="$SYNCPID"
+      cd "$RT" && exec sh "$RT/payload.sh"
+      echo "RAM runtime: exec FAILED - continuing from the stick" >>"$L"
+    else
+      [ -d "$RT" ] || [ ! -d "$RT.old" ] || mv "$RT.old" "$RT"
+      echo "RAM runtime: rename failed - continuing from the stick" >>"$L"
+    fi
   else echo "RAM runtime: copy incomplete - continuing from the stick" >>"$L"; rm -rf "$RT.new"; fi
-fi
-# ============================================================ 0c. START-UP SYSTEM LOG CAPTURE (SYSLOG_CAPTURE=1; read-only)
-# Right after the RAM handoff so the first minutes of boot are covered (a vendor app restarted / crashed in the first ~60 s):
-# the vendor apps' process timeline every 2 s for 5 min + snapshots of dmesg, DLT, crash files, ps at plug / +60 s / +180 s
-# into logs/<ts>/system/. Detached, lowest CPU + I/O priority, never waited for (one fork here). modules/syslog/README.md.
-if [ "$SUBRUN" != 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ] && [ -f "$CODE/modules/syslog/_capture.sh" ]; then
-  # No raw kernel text, device names, serial numbers or media labels. A marker
-  # may refer to another disk. Missing events are unknown, never time zero.
-  ( dmesg 2>/dev/null | awk '
-    /^\[[ ]*[0-9]+[.][0-9]+\]/ {
-      t=$0; sub(/^\[[ ]*/, "", t); sub(/\].*/, "", t)
-      if ($0 ~ /usb-storage .*USB Mass Storage device detected/) print t, "usb-storage"
-      else if ($0 ~ /Attached SCSI removable disk/) print t, "removable-disk"
-      else if ($0 ~ /FAT-fs \(sd[a-z][0-9]*\):/) print t, "fat-message"
-    }' > "$OUT/usb-boot.log" ) </dev/null >/dev/null 2>&1 &
-  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
-  stamp "system log capture started (background, 5 min) -> system/"
 fi
 _d=$(setv AA_DPI); case "$_d" in ''|*[!0-9]*) _d=240;; esac   # 120-320 (AA page); 240 = factory, no patch
 if [ "$_d" -ge 100 ] && [ "$_d" -le 400 ] && [ "$_d" != 240 ]; then echo "$_d" > /tmp/.ndg_aa_dpi; else rm -f /tmp/.ndg_aa_dpi; fi
@@ -362,7 +365,9 @@ if [ "$SUBRUN" != 1 ] && { [ "$(setv AA_WIRELESS_AUTO)" = 1 ] || [ "$(setv CP_WI
         # several simultaneous full store dumps before the phone connects.
         _fast=${AA_FAST_START:-$(setv AA_FAST_START)}
         [ "${_fast:-1}" = 1 ] && [ "${NDG_REVERT:-0}" != 1 ] && _AA_LIGHT=1
-        ( NDG_AA_LIGHT_LOGS="$_AA_LIGHT" AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
+        _trace=0
+        if [ "$_AA_LIGHT" = 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ]; then _trace=1; fi
+        ( NDG_AA_TRACE="$_trace" NDG_AA_LIGHT_LOGS="$_AA_LIGHT" AA_PLUG_SAMPLE="${NDG_PLUG_SAMPLE:-}" AA_PLUG_SYNC="$SYNCPID" PJ_PSK="$_psk" PJ_WAIT=86400 AA_WAIT_APP=180 sh "$CODE/modules/android-auto/wireless-start.sh" ) >/dev/null 2>&1 </dev/null &
         AAEARLY=1; echo "AA_WIRELESS_AUTO=1: early wireless receiver startup launched" >>"$L"; stamp "wireless AA launched early (background)"
       elif [ ${#_psk} -lt 12 ]; then echo "wireless projection auto-start ignored: could not create the per-stick hotspot key" >>"$L"; fi
       ;;
@@ -376,6 +381,23 @@ if [ "$SUBRUN" != 1 ] && [ "$(setv CP_WIRELESS_AUTO)" = 1 ]; then
   else echo "CP_WIRELESS_AUTO=1 ignored: CarPlay module is not in this build" >>"$L"; fi
 fi
 
+# ============================================================ 0c. START-UP SYSTEM LOG CAPTURE (SYSLOG_CAPTURE=1; read-only)
+# After dispatching wireless startup so the first minutes of boot are covered (a vendor app restarted / crashed in the first ~60 s):
+# the vendor apps' process timeline every 2 s for 5 min + snapshots of dmesg, DLT, crash files, ps at plug / +60 s / +180 s
+# into logs/<ts>/system/. Detached, lowest CPU + I/O priority, never waited for (one fork here). modules/syslog/README.md.
+if [ "$SUBRUN" != 1 ] && [ "$(setv SYSLOG_CAPTURE)" = 1 ] && [ -f "$CODE/modules/syslog/_capture.sh" ]; then
+  # No raw kernel text, device names, serial numbers or media labels. A marker
+  # may refer to another disk. Missing events are unknown, never time zero.
+  ( dmesg 2>/dev/null | awk '
+    /^\[[ ]*[0-9]+[.][0-9]+\]/ {
+      t=$0; sub(/^\[[ ]*/, "", t); sub(/\].*/, "", t)
+      if ($0 ~ /usb-storage .*USB Mass Storage device detected/) print t, "usb-storage"
+      else if ($0 ~ /Attached SCSI removable disk/) print t, "removable-disk"
+      else if ($0 ~ /FAT-fs \(sd[a-z][0-9]*\):/) print t, "fat-message"
+    }' > "$OUT/usb-boot.log" ) </dev/null >/dev/null 2>&1 &
+  ( sh "$CODE/modules/syslog/_capture.sh" "$OUT/system" plug ) </dev/null >/dev/null 2>&1 &
+  stamp "system log capture started (background, 5 min) -> system/"
+fi
 # ============================================================ 2. HUB (deadline: before Settings is first opened)
 # AppHomeScreen pages hub: ONE vendor file (Settings category grid) gets a small tile+Loader; the pages load from $HSD.
 # RE-ENTRANT (on-car bug): a stick replug re-runs payload.sh while the previous run's binds are live; tear
@@ -532,9 +554,13 @@ rm -f /tmp/.ndg_cantx.logpath   # every plug: a new CAN TX log in this plug's fo
 
 # ============================================================ 5. ANDROID AUTO ARMING (deadline: before the phone connects)
 # The phone reads services / density once per connection, so the AppProjection patches go in as early as possible.
+# During fast AA startup, coalesce the three companion modules' section
+# flushes with the running USB flush loop. Each still flushes at finish.
+_aa_sync=""
+[ "$_AA_LIGHT" = 1 ] && _aa_sync=$SYNCPID
 if [ "$(setv AA_EV_MODEL)" = 1 ]; then
   if [ "$EVOK" = 1 ]; then
-    ( NDG_AA_LIGHT_LOGS="$_AA_LIGHT" EV_AA_WAIT=240 EV_AA_WATCH=900 sh "$CODE/modules/ev-model/arm.sh" ) >/dev/null 2>&1 </dev/null &
+    ( NDG_SECTION_SYNC_PID="$_aa_sync" NDG_AA_LIGHT_LOGS="$_AA_LIGHT" EV_AA_WAIT=240 EV_AA_WATCH=900 sh "$CODE/modules/ev-model/arm.sh" ) >/dev/null 2>&1 </dev/null &
     echo "EV model: launched in background (waits <=240 s for AppProjection)" >>"$L"; stamp "EV model launched (background)"
   else echo "EV model: REFUSED - car is $([ "$INSTER" = 0 ] && echo "not an Inster (type $_ct)" || echo "of unknown type (start the car with the stick in)"); its range model is the Inster's" >>"$L"; fi
 fi
@@ -543,14 +569,14 @@ fi
 # Unplug: the watchdog SIGTERMs CANService -> it clears the cluster and exits.
 _pc=$(setv AA_PRECOND)
 if [ "$(setv AA_CLUSTER_TBT)" = 1 ] || [ "$_pc" = 1 ] || [ "$_pc" = 2 ]; then
-  ( AA_NAV_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/arm.sh" ) >/dev/null 2>&1 </dev/null &
+  ( NDG_SECTION_SYNC_PID="$_aa_sync" AA_NAV_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/arm.sh" ) >/dev/null 2>&1 </dev/null &
   echo "AA_CLUSTER_TBT=$(setv AA_CLUSTER_TBT) AA_PRECOND=${_pc:-0}: launched in background (nav receiver -> AppProjection, CANService follower)" >>"$L"
 fi
 # AA_NAVI_MUTE=1: navi_mute.so -> AppNavi, so the factory nav's own cluster frames (free-drive lane strips, no-route arrows)
 # stop fighting ours while AA or CarPlay guides; it mutes only while CANService keeps /tmp/.ndg_navi_mute fresh, and
 # refuses any AppNavi build / car family it has no landmarks for (Oldcustard e9a83a9; 2D landmarks added here).
 if [ "$(setv AA_NAVI_MUTE)" = 1 ] && { [ "$(setv AA_CLUSTER_TBT)" = 1 ] || [ "$(setv CP_CLUSTER_TBT)" = 1 ]; }; then
-  ( NAVI_MUTE_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/navi_mute.sh" ) >/dev/null 2>&1 </dev/null &
+  ( NDG_SECTION_SYNC_PID="$_aa_sync" NAVI_MUTE_WAIT=240 sh "$CODE/modules/aa-cluster-tbt/navi_mute.sh" ) >/dev/null 2>&1 </dev/null &
   echo "AA_NAVI_MUTE=1: launched in background (navi_mute.so -> AppNavi)" >>"$L"
 fi
 # Profile (vehicle settings): applied ON COMMAND only (Profile page › Apply now), never at plug (2026-12-17).
